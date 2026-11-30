@@ -509,3 +509,34 @@ def test_replica_exchange_runs_end_to_end(tmp_path, flavor):
             )
             if flavor == "xrens":
                 assert len(frame) == 18 + (1, 5)[r]
+
+
+def test_species_swap_supports_sparse_type_codes():
+    # z-table backends: O=8 -> code 1, Cu=29 -> code 2 (code 0 = C unused).
+    from jaxrens.cli.schema.moves import SpeciesSwapMoveSpec
+
+    symbol_map = {1: "O", 2: "Cu"}
+    kw = (
+        SpeciesSwapMoveSpec()
+        .to_descriptor(symbol_map=symbol_map)
+        .kernel_kwargs
+    )
+    assert kw["n_species"] == 3
+    scoped = SpeciesSwapMoveSpec(species=["Cu", "O"]).to_descriptor(
+        symbol_map=symbol_map
+    )
+    # Building the kernel validates the codes against n_species.
+    scoped.build_kernel(None, **scoped.kernel_kwargs)
+
+
+def test_canonical_slab_run_accepts_sparse_type_codes(tmp_path):
+    from jaxrens.cli.resolve import _check_species_columns
+
+    root = RootSpec.model_validate(_config(tmp_path))
+    _check_species_columns(root, {1: "O", 2: "Cu"})  # no columns: no error
+    d = _ghost_config(
+        tmp_path,
+        inter_re={"flavor": "xrens", "composition_targets": [[3, 3], [1, 5]]},
+    )
+    with pytest.raises(ValueError, match="contiguous type codes"):
+        _check_species_columns(RootSpec.model_validate(d), {1: "O", 2: "Cu"})

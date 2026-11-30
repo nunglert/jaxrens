@@ -743,7 +743,10 @@ class SpeciesSwapMoveSpec(BaseMoveSpec):
                 "ResolvedConfig.move_descriptors rather than "
                 "setup_mwg()/MoveConfig, which carry no species information."
             )
-        kwargs: dict[str, Any] = {"n_species": len(symbol_map)}
+        # Type codes are z-table indices for model backends (e.g. O=1,
+        # Cu=2), so size the code range by the largest code, not by the
+        # number of species; codes without atoms are skipped by the kernel.
+        kwargs: dict[str, Any] = {"n_species": max(symbol_map) + 1}
         if self.species:
             code_of = {sym: code for code, sym in symbol_map.items()}
             unknown = [s for s in self.species if s not in code_of]

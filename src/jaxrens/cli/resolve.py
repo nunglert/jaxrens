@@ -1499,6 +1499,14 @@ def _sample_surface_positions(
             ok = ok & jnp.asarray(valid_fn(positions, types_, cell_), bool)
         return ok
 
+    if init.start_energy_ceiling_per_atom >= _NO_ENERGY_CEILING:
+        # No energy ceiling to apply: the acceptance test is purely
+        # geometric, so check large batches of candidates in one compiled
+        # call instead of one candidate (and one backend call) at a time.
+        return _draw_surface_batched(
+            init, n_live, pos_key, cell, types, draw, check
+        )
+
     keys = jax.random.split(pos_key, n_live)
     out = []
     for wi in range(n_live):
@@ -1522,6 +1530,59 @@ def _sample_surface_positions(
         )
         out.append(pos)
     return jnp.stack(out, axis=0)
+
+
+# ``init.start_energy_ceiling_per_atom`` at or above this is "no ceiling"
+# (the schema default is 1e9): slab runs then skip the per-candidate energy.
+_NO_ENERGY_CEILING = 1e8
+_DRAW_BATCH = 4096
+
+
+def _draw_surface_batched(
+    init: InitSpec,
+    n_live: int,
+    key: jax.Array,
+    cell: jnp.ndarray,
+    types: jnp.ndarray,
+    draw: Any,
+    check: Any,
+) -> jnp.ndarray:
+    """Rejection-sample ``n_live`` walkers, ``_DRAW_BATCH`` candidates a call.
+
+    Each candidate is an independent uniform draw over the region and is
+    kept iff ``check`` accepts it, so the accepted walkers are exactly
+    uniform over the allowed region, as with the one-at-a-time sampler.
+    The budget is ``init.random_init_max_n_tries`` candidates per walker.
+    """
+    draw_b = jax.jit(jax.vmap(draw))
+    check_b = jax.jit(jax.vmap(check, in_axes=(0, None, None)))
+    budget = int(init.random_init_max_n_tries) * n_live
+    accepted: list[np.ndarray] = []
+    n_ok = n_tried = 0
+    while n_ok < n_live and n_tried < budget:
+        key, sub = jax.random.split(key)
+        cand = draw_b(jax.random.split(sub, _DRAW_BATCH))
+        ok = np.asarray(check_b(cand, types, cell))
+        if ok.any():
+            accepted.append(np.asarray(cand)[ok])
+            n_ok += int(ok.sum())
+        n_tried += _DRAW_BATCH
+    rate = n_ok / max(n_tried, 1)
+    logger.info(
+        "[resolve] slab run: %d of %d candidate walkers accepted (%.3g%%)",
+        n_ok,
+        n_tried,
+        100.0 * rate,
+    )
+    if n_ok < n_live:
+        raise RuntimeError(
+            f"Drew only {n_ok} of {n_live} initial walkers in {n_tried} "
+            f"candidates (acceptance {100.0 * rate:.3g}%).  Raise "
+            "init.random_init_max_n_tries (candidates per walker), relax "
+            "the minimum_distance floors / init_distance_criterion, or "
+            "enlarge surface.region_height."
+        )
+    return jnp.asarray(np.concatenate(accepted)[:n_live])
 
 
 def _slab_reference_energy(
@@ -1588,6 +1649,12 @@ def _check_species_columns(root: RootSpec, symbol_map: dict[int, str]) -> None:
     """
     codes = sorted(symbol_map)
     columns = ", ".join(f"{c}={symbol_map[c]}" for c in codes)
+    has_columns = (
+        root.inter_re is not None
+        and root.inter_re.flavor in ("xrens", "semi_grand")
+    ) or isinstance(root.ensemble, SemiGrandEnsembleSpec)
+    if not has_columns:
+        return
     if codes != list(range(len(codes))):
         raise ValueError(
             "Slab runs with per-species compositions or chemical potentials "
