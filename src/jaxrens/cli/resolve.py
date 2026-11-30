@@ -79,7 +79,7 @@ from jaxrens.state.config import (
 from jaxrens.surface import (
     SurfaceGeometry,
     build_surface_geometry,
-    min_distance_to_fixed,
+    min_real_distance,
     uniform_in_region,
 )
 from jaxrens.utils.cell import (
@@ -296,6 +296,10 @@ def _build_constraint_descriptors(
             c.to_descriptor(symbol_map=symbol_map) for c in root.constraints
         )
     if surface is not None:
+        if surface.ghost_type is not None:
+            descriptors = tuple(
+                _exempt_ghosts(d, surface.ghost_type) for d in descriptors
+            )
         descriptors = tuple(
             with_environment(d, surface.fixed_positions, surface.fixed_types)
             for d in descriptors
@@ -305,6 +309,26 @@ def _build_constraint_descriptors(
             ),
         )
     return descriptors
+
+
+def _exempt_ghosts(
+    desc: ConstraintDescriptor, ghost_type: int
+) -> ConstraintDescriptor:
+    """Drop every distance floor involving the ghost species.
+
+    Ghosts are an ideal gas: a floor on them would change the weight of
+    each composition by an excluded volume and bias the result.
+    """
+    if desc.name != "minimum_distance":
+        return desc
+    from jaxrens.constraints.min_distance import min_distance_descriptor
+
+    matrix = np.array(desc.build_kwargs["d_min_matrix"], dtype=np.float32)
+    if ghost_type >= matrix.shape[0]:
+        return desc
+    matrix[ghost_type, :] = 0.0
+    matrix[:, ghost_type] = 0.0
+    return min_distance_descriptor(matrix, type_dependent=True)
 
 
 def _resolve_constraints(
@@ -1074,6 +1098,7 @@ def _resolve_init(
     cell_cfg: CellSpec | None = None,
     surface: SurfaceGeometry | None = None,
     init_valid_fn: Any = None,
+    composition: Any = None,
 ) -> ResolvedInit:
     """Resolve an ``InitSpec`` into concrete initial-state arrays.
 
@@ -1100,6 +1125,9 @@ def _resolve_init(
             Only modes A (start_species) and D (restart) support it.
         init_valid_fn: Extra predicate a slab run's initial walkers must
             satisfy (the run's constraints, seeing the fixed atoms).
+        composition: Slab runs only: per-type-code atom counts to draw the
+            walkers with, instead of ``start_species`` (an XRENS replica's
+            target composition).
 
     Returns:
         ``ResolvedInit`` with positions / types / cells / symbol_map /
@@ -1144,6 +1172,7 @@ def _resolve_init(
         cell_cfg,
         surface=surface,
         init_valid_fn=init_valid_fn,
+        composition=composition,
     )
 
 
@@ -1155,6 +1184,7 @@ def _resolve_init_species(
     cell_cfg: CellSpec,
     surface: SurfaceGeometry | None = None,
     init_valid_fn: Any = None,
+    composition: Any = None,
 ) -> ResolvedInit:
     """Mode A: initialise from a species string (start_species).
 
@@ -1195,6 +1225,19 @@ def _resolve_init_species(
 
     key = jax.random.key(seed)
     key, vol_key, shape_key, pos_key = jax.random.split(key, 4)
+
+    if surface is not None and composition is not None:
+        # XRENS replica: draw this replica's walkers at its own target
+        # composition (one column per type code), not at start_species.
+        comp = [int(c) for c in np.asarray(composition)]
+        if sum(comp) != n_atoms:
+            raise ValueError(
+                f"composition target {comp} has {sum(comp)} atoms, but "
+                f"init.start_species has {n_atoms}; they must agree."
+            )
+        initial_types = jnp.asarray(
+            np.repeat(np.arange(len(comp), dtype=np.int32), comp)
+        )
 
     if surface is not None:
         initial_positions = _sample_surface_positions(
@@ -1445,9 +1488,13 @@ def _sample_surface_positions(
         )
 
     fixed = jnp.asarray(surface.fixed_positions)
+    ghost = surface.ghost_type
 
+    # Real atoms only: ghosts are an ideal gas and may sit anywhere.
     def check(positions, types_, cell_):
-        ok = min_distance_to_fixed(positions, fixed, cell_) >= d_init
+        ok = (
+            min_real_distance(positions, types_, fixed, cell_, ghost) >= d_init
+        )
         if valid_fn is not None:
             ok = ok & jnp.asarray(valid_fn(positions, types_, cell_), bool)
         return ok
@@ -1466,7 +1513,7 @@ def _sample_surface_positions(
                 else _null_energy_fn
             ),
             start_energy_ceiling=init.start_energy_ceiling_per_atom * n_atoms,
-            min_distance=d_init,
+            min_distance=0.0,  # checked in ``check``, ghost-aware
             max_tries=init.random_init_max_n_tries,
             mode="uniform",
             grid_distance=init.grid_distance,
@@ -1504,48 +1551,156 @@ def _slab_reference_energy(
     return e_ref
 
 
-def _resolve_surface(
-    root: RootSpec,
-    base_backend: EnergyBackend,
-    *,
-    n_live: int,
-    ladder: tuple[int, ...],
-    offset: int,
-) -> tuple[
-    SurfaceGeometry, FrozenEnvironment, dict[int, str], ResolvedInit | None
-]:
-    """Load the slab and wrap ``base_backend`` around it.
-
-    Returns ``(surface, backend, symbol_map, restart_init)``.  ``backend`` evaluates the
-    mobile atoms in the presence of the slab, relative to the bare-slab
-    energy.  For a restart, the type codes come from the checkpoint, so the
-    checkpoint is loaded here and returned as ``restart_init``; otherwise
-    the codes follow ``init.start_species`` plus the slab's elements, as
-    mode A numbers them.
-    """
+def _slab_structure(root: RootSpec):
+    """``(positions, symbols, cell)`` of ``surface.slab_file``."""
     spec = root.surface
     assert spec is not None
     slab_pos, slab_types, slab_cell, slab_map = load_structure(spec.slab_file)
     slab_symbols = tuple(slab_map[int(t)] for t in np.asarray(slab_types))
+    return np.asarray(slab_pos), slab_symbols, np.asarray(slab_cell)
 
-    restart_init: ResolvedInit | None = None
-    if root.init.restart_file is not None:
-        # The bulk cell checks do not apply; the cells are compared with
-        # the slab's once the geometry exists (end of this function).
-        restart_init = _resolve_init_restart(
-            root.init, root.cell, n_live, validate_cells=False
-        )
-        symbol_map = dict(restart_init.symbol_map)
-    else:
-        from ase.data import atomic_numbers, chemical_symbols
 
-        species = root.init.parsed_species()
-        assert species is not None
-        unique_z = sorted(
-            set(species) | {atomic_numbers[s] for s in slab_symbols}
+def _surface_species_map(
+    root: RootSpec, base_backend: EnergyBackend
+) -> dict[int, str]:
+    """Species map of a fresh slab run: mobile species plus slab elements.
+
+    Numbered as mode A numbers ``init.start_species`` (z-table index for
+    model backends, contiguous codes over the sorted atomic numbers
+    otherwise), so the slab and the walkers share one type-code space.
+    """
+    from ase.data import atomic_numbers, chemical_symbols
+
+    _, slab_symbols, _ = _slab_structure(root)
+    species = root.init.parsed_species()
+    assert species is not None
+    unique_z = sorted(set(species) | {atomic_numbers[s] for s in slab_symbols})
+    z_to_idx = _species_index_map(unique_z, base_backend)
+    return {z_to_idx[z]: chemical_symbols[z] for z in unique_z}
+
+
+def _check_species_columns(root: RootSpec, symbol_map: dict[int, str]) -> None:
+    """Composition / mu vectors are indexed by type code; check their width.
+
+    XRENS targets and chemical potentials have one column per type code
+    ``0 .. n-1``.  In a slab run the species map also holds the slab's
+    elements, so the columns are spelled out in the error and the log.
+    """
+    codes = sorted(symbol_map)
+    columns = ", ".join(f"{c}={symbol_map[c]}" for c in codes)
+    if codes != list(range(len(codes))):
+        raise ValueError(
+            "Slab runs with per-species compositions or chemical potentials "
+            "need contiguous type codes 0..n-1, but this backend numbers the "
+            f"species {columns} (z-table indices).  Use a backend without a "
+            "z-table (e.g. lj) for now."
         )
-        z_to_idx = _species_index_map(unique_z, base_backend)
-        symbol_map = {z_to_idx[z]: chemical_symbols[z] for z in unique_z}
+    widths = []
+    ir = root.inter_re
+    if ir is not None and ir.flavor == "xrens" and ir.composition_targets:
+        widths.append(
+            ("inter_re.composition_targets", len(ir.composition_targets[0]))
+        )
+    if ir is not None and ir.flavor == "semi_grand" and ir.chemical_potentials:
+        widths.append(
+            ("inter_re.chemical_potentials", len(ir.chemical_potentials[0]))
+        )
+    if isinstance(root.ensemble, SemiGrandEnsembleSpec):
+        mu = root.ensemble._mu_list()
+        widths.append(("ensemble.chemical_potentials", len(mu[0])))
+    for name, width in widths:
+        if width != len(codes):
+            raise ValueError(
+                f"{name} has {width} column(s), but the run has {len(codes)} "
+                f"species (columns by type code: {columns}).  In a slab run "
+                "the slab's elements count too."
+            )
+    if widths:
+        logger.info(
+            "[resolve] slab run: composition / mu columns by type code: %s",
+            columns,
+        )
+
+
+def _check_ghosts_do_not_interact(
+    backend: FrozenEnvironment,
+    surface: SurfaceGeometry,
+    symbol_map: dict[int, str],
+) -> None:
+    """Verify numerically that the backend ignores the ghost species.
+
+    Places ghosts on top of a slab atom, on top of each other and next to a
+    real mobile atom; every energy must equal the energy without them.  A
+    backend that lets ghosts interact would silently bias every coverage.
+    """
+    g = surface.ghost_type
+    assert g is not None
+    n = jnp.asarray(surface.normal, jnp.float32)
+    top_atom = jnp.asarray(
+        surface.fixed_positions[
+            int(np.argmax(surface.fixed_positions @ surface.normal))
+        ]
+    )
+    near_slab = top_atom + 0.5 * n
+    mid = top_atom + 0.5 * (surface.z_hi - surface.z_lo) * n
+    cell = jnp.asarray(surface.cell)
+    real = [c for c in sorted(symbol_map) if c != g]
+
+    def energy(pos, types):
+        pos = jnp.asarray(pos, jnp.float32)
+        types = jnp.asarray(types, jnp.int32)
+        model = unwrap_model(backend)
+        bucket = 0
+        if hasattr(model, "max_neighbors_for"):
+            bucket = int(model.max_neighbors_for(pos, cell)) + 8
+        return float(backend(pos, types, cell, bucket).energy)
+
+    tol = 1e-5 * max(1.0, abs(surface.e_ref))
+    checks = [
+        ("ghost on a slab atom", [near_slab], [g], [], []),
+        ("two overlapping ghosts", [mid, mid + 0.1 * n], [g, g], [], []),
+    ]
+    if real:
+        checks.append(
+            (
+                "ghost next to a real atom",
+                [mid, mid + 0.4 * n],
+                [real[0], g],
+                [mid],
+                [real[0]],
+            )
+        )
+    for label, pos, types, ref_pos, ref_types in checks:
+        e = energy(pos, types)
+        e_ref = energy(ref_pos, ref_types) if ref_pos else 0.0
+        if not abs(e - e_ref) <= tol:
+            raise ValueError(
+                f"surface.ghost_species={symbol_map[g]!r} interacts with the "
+                f"backend ({label}: energy {e:.6g} instead of {e_ref:.6g}).  "
+                "Ghosts must interact with nothing; for lj give the ghost "
+                "species epsilon 0 in a per-species epsilon list."
+            )
+
+
+def _resolve_surface(
+    root: RootSpec,
+    base_backend: EnergyBackend,
+    *,
+    symbol_map: dict[int, str],
+    ladder: tuple[int, ...],
+    offset: int,
+) -> tuple[SurfaceGeometry, FrozenEnvironment]:
+    """Load the slab and wrap ``base_backend`` around it.
+
+    Returns ``(surface, backend)``.  ``backend`` evaluates the mobile atoms
+    in the presence of the slab, relative to the bare-slab energy.
+    ``symbol_map`` is the run's species map: from ``init.start_species``
+    plus the slab (:func:`_surface_species_map`), or from the checkpoint on
+    a restart.
+    """
+    spec = root.surface
+    assert spec is not None
+    slab_pos, slab_symbols, slab_cell = _slab_structure(root)
 
     code_of = {sym: code for code, sym in symbol_map.items()}
     missing = sorted(set(slab_symbols) - set(code_of))
@@ -1556,20 +1711,38 @@ def _resolve_surface(
         )
     fixed_types = np.asarray([code_of[s] for s in slab_symbols], np.int32)
 
+    ghost_type = None
+    if spec.ghost_species is not None:
+        if spec.ghost_species not in code_of:
+            raise ValueError(
+                f"surface.ghost_species={spec.ghost_species!r} is not one of "
+                f"the run's species {sorted(code_of)}.  Add it to "
+                "init.start_species (atomic number 0 for 'X')."
+            )
+        if spec.ghost_species in slab_symbols:
+            raise ValueError(
+                f"surface.ghost_species={spec.ghost_species!r} also occurs "
+                "in the slab; ghosts must be a species of their own."
+            )
+        ghost_type = code_of[spec.ghost_species]
+
     surface = build_surface_geometry(
-        np.asarray(slab_pos),
+        slab_pos,
         fixed_types,
         slab_symbols,
-        np.asarray(slab_cell),
+        slab_cell,
         region_height=spec.region_height,
         region_offset=spec.region_offset,
         lattice=spec.lattice.to_lattice() if spec.lattice else None,
+        ghost_type=ghost_type,
     )
     e_ref = _slab_reference_energy(base_backend, surface, ladder, offset)
     surface = surface.with_e_ref(e_ref)
     backend = FrozenEnvironment(
         base_backend, surface.fixed_positions, surface.fixed_types, e_ref
     )
+    if ghost_type is not None:
+        _check_ghosts_do_not_interact(backend, surface, symbol_map)
 
     cutoff = getattr(base_backend, "r_cutoff", None)
     if cutoff is not None and surface.vacuum_gap < float(cutoff):
@@ -1585,19 +1758,53 @@ def _resolve_surface(
         )
     logger.info(
         "[resolve] slab run: %d fixed atoms, region %.3f..%.3f A "
-        "(area %.3f A^2), e_ref=%.6f",
+        "(area %.3f A^2), e_ref=%.6f%s",
         surface.n_fixed,
         surface.z_lo,
         surface.z_hi,
         surface.area,
         e_ref,
+        "" if ghost_type is None else f", ghosts={spec.ghost_species}",
     )
+    return surface, backend
 
-    if restart_init is not None:
-        _check_surface_cells(
-            restart_init.initial_cells, surface, root.init.restart_file
-        )
-    return surface, backend, symbol_map, restart_init
+
+def _setup_surface(
+    root: RootSpec,
+    base_backend: EnergyBackend,
+    backend_cfg: BackendConfig,
+    symbol_map: dict[int, str],
+) -> tuple[SurfaceGeometry, FrozenEnvironment, Any]:
+    """Everything a slab run needs before its walkers are drawn.
+
+    Returns ``(surface, backend, init_valid_fn)``: the geometry, the backend
+    with the slab folded in, and the predicate the initial walkers are drawn
+    under (all configured constraints, seeing the slab).  Shared by the
+    single- and multi-replica resolvers.
+    """
+    _check_species_columns(root, symbol_map)
+    surface, backend = _resolve_surface(
+        root,
+        base_backend,
+        symbol_map=symbol_map,
+        ladder=tuple(backend_cfg.max_neighbors_list),
+        offset=int(backend_cfg.max_neighbors_offset),
+    )
+    # Initial walkers must already satisfy the constraints (the MWG gate
+    # assumes it), so draw them under the constraints rather than failing
+    # the check afterwards.
+    preds = [
+        d.build(**d.build_kwargs)
+        for d in _build_constraint_descriptors(root, symbol_map, surface)
+    ]
+
+    def init_valid_fn(positions, types, cell):
+        ok = jnp.asarray(True)
+        for pred in preds:
+            ok = ok & jnp.asarray(pred(positions, types, cell), bool)
+        return ok
+
+    return surface, backend, init_valid_fn
 
 
 def _null_energy_fn(
@@ -1747,19 +1954,26 @@ def _resolve_single_replica(
     surface: SurfaceGeometry | None = None
     surface_symbol_map: dict[int, str] | None = None
     surface_restart_init: ResolvedInit | None = None
+    init_valid_fn = None
     if root.surface is not None:
-        (
-            surface,
-            base_backend,
-            surface_symbol_map,
-            surface_restart_init,
-        ) = _resolve_surface(
-            root,
-            base_backend,
-            n_live=ns.n_live,
-            ladder=tuple(backend.max_neighbors_list),
-            offset=int(backend.max_neighbors_offset),
+        if root.init.restart_file is not None:
+            # Type codes come from the checkpoint.  The bulk cell checks do
+            # not apply; the cells are compared with the slab's below.
+            surface_restart_init = _resolve_init_restart(
+                root.init, root.cell, ns.n_live, validate_cells=False
+            )
+            surface_symbol_map = dict(surface_restart_init.symbol_map)
+        else:
+            surface_symbol_map = _surface_species_map(root, base_backend)
+        surface, base_backend, init_valid_fn = _setup_surface(
+            root, base_backend, backend, surface_symbol_map
         )
+        if surface_restart_init is not None:
+            _check_surface_cells(
+                surface_restart_init.initial_cells,
+                surface,
+                root.init.restart_file,
+            )
 
     # For initial-energy evaluation, locally add an EnsembleTerm so the
     # resolver's energies match the NS-loop scale (U + P*V - μ·N) — without
@@ -1834,28 +2048,6 @@ def _resolve_single_replica(
     if surface_restart_init is not None:
         resolved_init = surface_restart_init
     else:
-        init_valid_fn = None
-        if surface is not None:
-            # Initial walkers must already satisfy the constraints (the MWG
-            # gate assumes it), so draw them under the constraints rather
-            # than failing the check afterwards.
-            preds = [
-                d.build(**d.build_kwargs)
-                for d in _build_constraint_descriptors(
-                    root, surface_symbol_map, surface
-                )
-            ]
-
-            # ``jax.numpy`` spelled out: this function binds ``jnp`` locally
-            # further down, so the closure cannot use the module alias.
-            def init_valid_fn(positions, types, cell):
-                ok = jax.numpy.asarray(True)
-                for pred in preds:
-                    ok = ok & jax.numpy.asarray(
-                        pred(positions, types, cell), bool
-                    )
-                return ok
-
         resolved_init = _resolve_init(
             root.init,
             n_live=ns.n_live,
@@ -2123,14 +2315,6 @@ def _resolve_multi_replica(
     # ``run_multi_gpu_from_config``).
     batcher = PmapVmapRuns(n_gpu=n_gpu, n_per_gpu=n_per_gpu)
 
-    if root.surface is not None:
-        # RootSpec rejects every source of a replica axis for slab runs.
-        raise ValueError(
-            "Slab runs ('surface:') support a single population only; "
-            "remove the replica axis (list-valued ensemble parameters, "
-            "inter_re, run.n_gpu > 1 replicas)."
-        )
-
     # Base (unwrapped) backend — the multi-GPU dispatch wraps it once.
     logger.info(
         "[resolve] building base backend (%s)", root.backend.__class__.__name__
@@ -2206,6 +2390,24 @@ def _resolve_multi_replica(
                 f"when the saved checkpoint has n_gpu=1."
             )
 
+    # Slab run: one slab, one geometry and one wrapped backend for every
+    # replica; only the walkers (and, for XRENS, their compositions) differ.
+    surface: SurfaceGeometry | None = None
+    surface_init_valid_fn = None
+    if root.surface is not None:
+        surface_symbol_map = (
+            dict(batched_restart.symbol_map)
+            if batched_restart is not None
+            else _surface_species_map(root, base_backend)
+        )
+        surface, base_backend, surface_init_valid_fn = _setup_surface(
+            root, base_backend, backend_cfg, surface_symbol_map
+        )
+        if batched_restart is not None:
+            _check_surface_cells(
+                batched_restart.cells, surface, root.init.restart_file
+            )
+
     per_run_init: list[ResolvedInit] = []
     for r in range(n_total):
         p = params_per_run[r].get("pressure", None)
@@ -2243,6 +2445,13 @@ def _resolve_multi_replica(
                 seed=seed_r,
                 energy_backend=per_run_backend,
                 cell_cfg=root.cell,
+                surface=surface,
+                init_valid_fn=surface_init_valid_fn,
+                composition=(
+                    params_per_run[r].get("target_composition")
+                    if surface is not None
+                    else None
+                ),
             )
         per_run_init.append(init_r)
 
@@ -2445,7 +2654,8 @@ def _resolve_multi_replica(
     )
 
     n_atoms = int(stacked_init.initial_positions.shape[-2])
-    _warn_if_lj_cutoff_unsafe(root.backend, root.cell, n_atoms)
+    if surface is None:
+        _warn_if_lj_cutoff_unsafe(root.backend, root.cell, n_atoms)
 
     import dataclasses as _dc
 
@@ -2460,6 +2670,7 @@ def _resolve_multi_replica(
                 cell_cfg=root.cell,
                 symbol_map=stacked_init.symbol_map,
                 sheets=sheets,
+                surface=surface,
             ),
             min_rate=policy.min_rate,
             max_rate=policy.max_rate,
@@ -2470,7 +2681,7 @@ def _resolve_multi_replica(
     )
     _check_per_move(root, move_descriptors)
 
-    constraint_descriptors = _resolve_constraints(root, stacked_init)
+    constraint_descriptors = _resolve_constraints(root, stacked_init, surface)
 
     return ResolvedConfig(
         ns=ns,
@@ -2493,6 +2704,7 @@ def _resolve_multi_replica(
             else None
         ),
         batcher=batcher,
+        surface=surface,
     )
 
 

@@ -302,9 +302,12 @@ first.  ``<prefix>.surface.json`` records the region, the bare-slab energy
 ``e_ref`` and ``log_prior_volume`` (``N_mobile · log V_region``), which
 absolute free energies need.
 
-The cell, composition and population are fixed in a slab run, so cell moves,
-``alchemical_morph``, NPT and semi-grand ensembles, and ``inter_re`` are
-rejected, and so are the layered-material moves.  ``minimum_distance``
+The cell is fixed in a slab run, so cell moves, the layered-material moves,
+NPT, a nonzero semi-grand pressure and pressure replica exchange are
+rejected.  Compositions can vary: ``alchemical_morph`` (best with a
+``species:`` scope), a ``semi_grand`` μ ladder and an ``xrens`` composition
+ladder all work, and ``ghost_species`` adds non-interacting slots so the
+coverage itself can change.  ``minimum_distance``
 constraints also apply between mobile and fixed atoms, and the initial
 walkers are drawn under them.  GMC reflects off the wall instead of drifting
 through it.  The jump moves ``reinsert``, ``lattice_site`` and ``layer_hop``

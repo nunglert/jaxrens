@@ -297,13 +297,25 @@ class SurfaceTrajectoryWriter:
     first ``n_fixed`` atoms of every frame are the fixed ones, in the order
     of ``surface.slab_file``.  Energies are left as sampled (relative to the
     bare slab).
+
+    Ghost atoms (``ghost_type``) interact with nothing and only pad the
+    walker to a fixed size, so they are left out: dead-point frames then
+    hold a variable number of atoms.  Snapshot records need one shape for
+    all walkers, so there the ghosts are kept.
     """
 
-    def __init__(self, inner: Any, fixed_positions: Any, fixed_types: Any):
+    def __init__(
+        self,
+        inner: Any,
+        fixed_positions: Any,
+        fixed_types: Any,
+        ghost_type: int | None = None,
+    ):
         self.inner = inner
         self.fixed_positions = np.asarray(fixed_positions, dtype=np.float32)
         self.fixed_types = np.asarray(fixed_types, dtype=np.int32)
         self.n_fixed = int(self.fixed_positions.shape[0])
+        self.ghost_type = ghost_type
 
     def _full_walker(self, walker: Any) -> Any:
         import jax.numpy as jnp
@@ -311,12 +323,13 @@ class SurfaceTrajectoryWriter:
         from jaxrens.io.formats import ensure_walker_state
 
         w = ensure_walker_state(walker)
-        positions = np.concatenate(
-            [self.fixed_positions, np.asarray(w.positions, np.float32)]
-        )
-        types = np.concatenate(
-            [self.fixed_types, np.asarray(w.types, np.int32)]
-        )
+        mobile_pos = np.asarray(w.positions, np.float32)
+        mobile_types = np.asarray(w.types, np.int32)
+        if self.ghost_type is not None:
+            real = mobile_types != self.ghost_type
+            mobile_pos, mobile_types = mobile_pos[real], mobile_types[real]
+        positions = np.concatenate([self.fixed_positions, mobile_pos])
+        types = np.concatenate([self.fixed_types, mobile_types])
         return w.set(
             positions=jnp.asarray(positions),
             types=jnp.asarray(types),
@@ -390,7 +403,10 @@ def create_trajectory_writer(
     writer = _create_plain_writer(format, path, symbol_map, **kwargs)
     if surface is not None and format != "none":
         return SurfaceTrajectoryWriter(
-            writer, surface.fixed_positions, surface.fixed_types
+            writer,
+            surface.fixed_positions,
+            surface.fixed_types,
+            ghost_type=getattr(surface, "ghost_type", None),
         )
     return writer
 

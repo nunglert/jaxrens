@@ -247,16 +247,23 @@ class RootSpec(BaseModel):
                 "start_walker_set are not supported with 'surface:'; the "
                 "fixed atoms come from surface.slab_file."
             )
-        if self.ensemble.type != "nvt":
+        if self.ensemble.type == "npt":
             raise ValueError(
-                f"ensemble.type={self.ensemble.type!r} is not supported for "
-                "slab runs yet; a slab run is canonical (fixed cell, fixed "
-                "composition).  Use the default 'nvt'."
+                "ensemble.type='npt' is not supported for slab runs: the "
+                "cell is fixed.  Use 'nvt' or 'semi_grand'."
             )
-        if self.inter_re is not None:
+        if self.ensemble.type == "semi_grand" and any(
+            p != 0.0 for p in self.ensemble._pressure_list()  # type: ignore[union-attr]
+        ):
             raise ValueError(
-                "inter_re is not supported for slab runs yet (a slab run is "
-                "a single population)."
+                "ensemble.pressure must be 0 in a slab run: the cell is "
+                "fixed, so a P*V term only shifts every energy."
+            )
+        if self.inter_re is not None and self.inter_re.flavor == "pressure":
+            raise ValueError(
+                "inter_re.flavor='pressure' is not supported for slab runs: "
+                "the cell is fixed.  Use 'semi_grand' (chemical-potential "
+                "ladder) or 'xrens' (composition / coverage ladder)."
             )
         return self
 

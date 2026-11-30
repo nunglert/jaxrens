@@ -174,11 +174,105 @@ moves:
 
 ### What a slab run rules out
 
-The cell, the composition and the population are fixed, so the following
-are rejected at parse time: the `volume`, `shear` and `stretch` cell moves,
-`alchemical_morph`, the layered-material moves, NPT and semi-grand
-ensembles, and `inter_re`. The mobile atoms must come from
-`init.start_species`, or from `init.restart_file` to resume.
+The cell is fixed, so the following are rejected at parse time: the
+`volume`, `shear` and `stretch` cell moves, the layered-material moves, the
+NPT ensemble, a nonzero pressure in a semi-grand ensemble, and pressure
+replica exchange. The mobile atoms must come from `init.start_species`, or
+from `init.restart_file` to resume.
+
+## Composition, coverage and replica exchange
+
+The number of *mobile slots* in a walker is fixed, but what fills them need
+not be. Two ingredients make the composition, and with ghosts the coverage,
+a variable:
+
+- **`alchemical_morph`** changes one mobile atom's species. Give it a
+  `species:` scope so it only morphs among the mobile species and never
+  turns an adsorbate into the slab's element. It has no step size and is
+  not adapted.
+- **Ghosts** (`surface.ghost_species`) are mobile atoms that interact with
+  nothing. A slot holding a ghost is empty, so morphing between an
+  adsorbate and the ghost is adsorption and desorption at fixed array size.
+
+### Ghosts
+
+Use `X` (atomic number 0) as the ghost: `init.start_species: "0 12, 8 4"`
+gives 16 slots, 4 of them O. The backend must ignore the ghost species. For
+`lj`, give it epsilon 0 in a per-species list; geometric mixing then
+switches off every pair involving it:
+
+```yaml
+backend: {type: lj, epsilon: [0.0, 1.0], sigma: [1.0, 1.0], cutoff: 4.0, ...}
+surface: {slab_file: slab.extxyz, region_height: 4.0, ghost_species: X}
+```
+
+jaxrens checks this before sampling. It places ghosts on a slab atom, on top
+of each other and next to a real atom, and refuses to run if any energy
+changes. Ghosts are an ideal gas in the region, so they get no distance
+floors (a floor would change the weight of each coverage by an excluded
+volume), they are left out of the initial distance check, and trajectory
+frames drop them. Backends with a z-table (MACE and other models) cannot
+represent `X` yet.
+
+### Type-code columns
+
+Chemical potentials and target compositions are vectors with **one column
+per type code**, and in a slab run the slab's elements count too. With LJ
+the codes follow the sorted atomic numbers: for `X` ghosts and O on a Cu
+slab they are `0=X, 1=O, 2=Cu`. The resolver checks the widths and logs the
+column order.
+
+### Semi-grand: a chemical-potential ladder
+
+`ensemble: semi_grand` with one μ vector samples a fluctuating composition
+at fixed μ. A list of μ vectors under `inter_re: {flavor: semi_grand}`
+runs one replica per μ and exchanges walkers between them. Exchanges cost
+no energy evaluations: only the −μ·N term changes, and it counts mobile
+atoms only.
+
+```yaml
+inter_re:
+  flavor: semi_grand
+  chemical_potentials:          # columns: X, Ar
+    - [0.0, -10.0]
+    - [0.0,  -3.0]
+    - [0.0,   2.0]
+moves:
+  - {type: gmc, weight: 4}
+  - {type: alchemical_morph, species: [Ar, X], weight: 1}
+```
+
+With ghosts this is adsorption at fixed μ_Ar − μ_X. In a three-replica LJ
+test (3 Ar + 3 ghost slots on a 3×3 Ar(100) slab) the ladder above settled
+at 0, 5 and 6 adsorbed atoms. A semi-grand walker with $M$ slots and $n$
+real atoms carries the weight $\binom{M}{n} e^{\beta\Delta\mu\, n}
+V^{M-n}\,Q_n$, so relating Δμ to a true grand-canonical chemical potential
+takes a reweighting by $n$ in post-processing. That is not automated yet,
+and the cap $n \le M$ must stay above the coverages of interest.
+
+### XRENS: a coverage ladder
+
+`inter_re: {flavor: xrens}` pins each replica at a target composition, so
+each replica is a canonical run at one coverage, like Yang's runs, but
+neighbouring coverages exchange walkers. A walker entering another replica
+has random slots turned into ghosts or real atoms to match the target, and
+its energy is re-evaluated (two backend calls per pair). Each replica's
+walkers start at that replica's target.
+
+```yaml
+init: {start_species: "0 3, 18 3"}       # 6 slots
+inter_re:
+  flavor: xrens
+  composition_targets:                    # columns: X, Ar
+    - [5, 1]                              # 1/9 ML on a 3x3 cell
+    - [3, 3]
+    - [1, 5]
+```
+
+No morph move is needed inside the replicas: their compositions are fixed.
+The heat capacity of each replica is that coverage's canonical heat
+capacity, so one run gives a whole row of Yang's coverage–temperature
+diagram.
 
 (surface-output)=
 ## Output
@@ -237,8 +331,11 @@ hard-core exclusion volume is not subtracted from $\Gamma_0$.
 
 ## Limitations
 
-- Canonical and single-population only: no grand-canonical or semi-grand
-  slab runs and no replica exchange yet.
+- Grand-canonical results need a reweighting by the number of real atoms
+  in post-processing, which is not automated yet (see
+  [Semi-grand](#semi-grand-a-chemical-potential-ladder)).
+- Ghosts and per-species compositions need contiguous type codes, so for
+  now they work with `lj` but not with z-table models such as MACE.
 - The slab is rigid. The "flexible" surface atoms proposed by Yang et al.,
   harmonically tethered to their lattice sites, are not implemented.
 - The surface moves only displace single atoms; there are no collective

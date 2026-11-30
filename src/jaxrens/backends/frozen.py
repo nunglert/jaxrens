@@ -83,6 +83,17 @@ class FrozenEnvironment:
             [self.fixed_types.astype(types.dtype), types], axis=-1
         )
 
+    def with_terms(self, *terms: Any) -> Any:
+        """A Hamiltonian with ``terms`` added on top of this wrapper.
+
+        Mirrors ``Hamiltonian.with_terms`` so callers can add the ensemble
+        term without knowing whether the backend is a slab wrapper.  The
+        terms see only the mobile atoms (``-mu N`` counts mobile atoms).
+        """
+        from jaxrens.backends.hamiltonian import Hamiltonian
+
+        return Hamiltonian(self, terms)
+
     def with_e_ref(self, e_ref: float) -> FrozenEnvironment:
         return FrozenEnvironment(
             self.inner, self.fixed_positions, self.fixed_types, e_ref

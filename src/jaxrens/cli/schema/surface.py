@@ -119,3 +119,17 @@ class SurfaceSpec(BaseModel):
             "and ``layer_hop`` moves, ignored otherwise."
         ),
     )
+    ghost_species: str | None = Field(
+        default=None,
+        description=(
+            "Element symbol of a *ghost* species: mobile atoms that interact "
+            "with nothing, so a walker of fixed size can hold a variable "
+            "number of real adsorbates.  Typically ``X`` (atomic number 0 "
+            "in ``init.start_species``).  Converting real atoms to ghosts "
+            "(``alchemical_morph``, ``semi_grand`` or ``xrens`` exchange) "
+            "then changes the coverage.  The resolver checks that the "
+            "backend really ignores them (for ``lj``: epsilon 0 for that "
+            "species); ghosts get no distance floors and are left out of "
+            "trajectory frames."
+        ),
+    )

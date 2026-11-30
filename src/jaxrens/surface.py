@@ -74,6 +74,9 @@ class SurfaceGeometry:
         z_hi: Upper bound of the sampling region (the reflective wall).
         area: Surface area ``|a x b|``.
         lattice: Surface lattice, or ``None`` when not configured.
+        ghost_type: Type code of the ghost species, or ``None``.  Ghosts are
+            mobile atoms that interact with nothing; they let a fixed-size
+            walker hold a variable number of real adsorbates.
         e_ref: Energy of the bare slab; subtracted from every evaluation so
             reported energies are relative to it.
     """
@@ -91,6 +94,7 @@ class SurfaceGeometry:
     area: float
     lattice: SurfaceLattice | None = None
     e_ref: float = 0.0
+    ghost_type: int | None = None
 
     @property
     def n_fixed(self) -> int:
@@ -149,6 +153,7 @@ class SurfaceGeometry:
             "region_volume": self.region_volume,
             "log_prior_volume": self.log_prior_volume(n_mobile),
             "e_ref": self.e_ref,
+            "ghost_type": self.ghost_type,
             "fingerprint": self.fingerprint(),
         }
 
@@ -205,6 +210,7 @@ def build_surface_geometry(
     region_height: float,
     region_offset: float = 0.0,
     lattice: SurfaceLattice | None = None,
+    ghost_type: int | None = None,
 ) -> SurfaceGeometry:
     """Validate a slab and derive the sampling region above it.
 
@@ -268,6 +274,7 @@ def build_surface_geometry(
         z_hi=z_hi,
         area=area,
         lattice=lattice,
+        ghost_type=ghost_type,
     )
 
 
@@ -313,3 +320,32 @@ def min_distance_to_fixed(positions, fixed_positions, cell):
     frac = frac - jnp.round(frac)
     r = jnp.linalg.norm(frac @ cell, axis=-1)
     return jnp.min(r)
+
+
+def min_real_distance(positions, types, fixed_positions, cell, ghost_type):
+    """Smallest distance between real atoms, mobile-mobile or mobile-fixed.
+
+    Ghost atoms (``types == ghost_type``) are ignored; with ``ghost_type``
+    ``None`` every mobile atom is real.  Minimum-image convention.
+    """
+    positions = jnp.asarray(positions)
+    cell = jnp.asarray(cell, positions.dtype)
+    inv = jnp.linalg.inv(cell)
+    n = positions.shape[0]
+    real = (
+        jnp.ones(n, bool)
+        if ghost_type is None
+        else jnp.asarray(types) != ghost_type
+    )
+
+    def mic(d):
+        frac = d @ inv
+        return jnp.linalg.norm((frac - jnp.round(frac)) @ cell, axis=-1)
+
+    mm = mic(positions[:, None, :] - positions[None, :, :])
+    pair_ok = real[:, None] & real[None, :] & ~jnp.eye(n, dtype=bool)
+    d_mm = jnp.min(jnp.where(pair_ok, mm, jnp.inf))
+    fixed = jnp.asarray(fixed_positions, positions.dtype)
+    mf = mic(positions[:, None, :] - fixed[None, :, :])
+    d_mf = jnp.min(jnp.where(real[:, None], mf, jnp.inf))
+    return jnp.minimum(d_mm, d_mf)

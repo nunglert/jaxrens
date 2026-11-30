@@ -297,3 +297,215 @@ def test_run_writes_slab_frames_and_resumes(tmp_path):
         np.testing.assert_allclose(
             frame.positions[:18], slab.positions, atol=1e-4
         )
+
+
+# ---------------------------------------------------------------------------
+# Replica exchange and ghosts
+# ---------------------------------------------------------------------------
+
+
+def _ghost_config(tmp_path, **overrides) -> dict:
+    """3 Ar + 3 ghost (X) slots on the Ar slab; LJ ignores X (epsilon 0)."""
+    d = _config(
+        tmp_path,
+        backend={
+            "type": "lj",
+            "epsilon": [0.0, 1.0],
+            "sigma": [1.0, 1.0],
+            "cutoff": 2.5,
+            "periodic": True,
+            "supercell_trafo": [2, 2, 1],
+        },
+        init={
+            "start_species": "0 3, 18 3",
+            "init_distance_criterion": 0.8,
+            "random_init_max_n_tries": 3000,
+        },
+        moves=[
+            {"type": "gmc", "weight": 2, "n_reflect": 4, "step_size": 0.4},
+            {"type": "reinsert", "weight": 1},
+        ],
+    )
+    d["surface"]["ghost_species"] = "X"
+    d.update(overrides)
+    return d
+
+
+def test_pressure_exchange_is_rejected(tmp_path):
+    d = _config(
+        tmp_path,
+        ensemble={"type": "npt", "pressure": [0.1, 0.2]},
+        inter_re={"flavor": "pressure"},
+    )
+    with pytest.raises(ValidationError, match="slab runs"):
+        RootSpec.model_validate(d)
+
+
+def test_semi_grand_pressure_is_rejected(tmp_path):
+    d = _ghost_config(
+        tmp_path,
+        ensemble={
+            "type": "semi_grand",
+            "chemical_potentials": [0.0, 1.0],
+            "pressure": 0.1,
+        },
+    )
+    with pytest.raises(ValidationError, match="pressure must be 0"):
+        RootSpec.model_validate(d)
+
+
+def test_ghost_that_interacts_is_rejected(tmp_path):
+    d = _ghost_config(tmp_path)
+    d["backend"]["epsilon"] = [1.0, 1.0]  # X interacts like Ar
+    with pytest.raises(ValueError, match="ghost_species='X' interacts"):
+        resolve(RootSpec.model_validate(d))
+
+
+def test_ghosts_get_no_distance_floor(tmp_path):
+    resolved = resolve(RootSpec.model_validate(_ghost_config(tmp_path)))
+    assert resolved.surface.ghost_type == 0
+    md = resolved.constraint_descriptors[0]
+    matrix = np.asarray(md.build_kwargs["inner_kwargs"]["d_min_matrix"])
+    assert matrix[0].max() == 0.0 and matrix[:, 0].max() == 0.0
+    assert matrix[1, 1] == pytest.approx(0.8)
+    assert "types" in md.depends_on
+
+
+def test_species_columns_must_cover_every_type_code(tmp_path):
+    # Two columns would miss nothing here, but three name a species that
+    # does not exist.
+    d = _ghost_config(
+        tmp_path,
+        inter_re={
+            "flavor": "xrens",
+            "composition_targets": [[3, 3, 0], [1, 5, 0]],
+        },
+    )
+    with pytest.raises(ValueError, match="3 column"):
+        resolve(RootSpec.model_validate(d))
+
+
+def test_xrens_replicas_start_at_their_targets(tmp_path):
+    d = _ghost_config(
+        tmp_path,
+        inter_re={
+            "flavor": "xrens",
+            "composition_targets": [[5, 1], [3, 3], [1, 5]],
+        },
+    )
+    resolved = resolve(RootSpec.model_validate(d))
+    types = np.asarray(resolved.init.initial_types)  # (n_total, K, N)
+    assert types.shape[:2] == (3, 8)
+    for r, n_ar in enumerate((1, 3, 5)):
+        assert ((types[r] == 1).sum(axis=1) == n_ar).all()
+    assert resolved.surface is not None
+
+
+def test_scoped_morph_only_changes_scoped_atoms():
+    from jaxrens.backends.base import BackendResult
+    from jaxrens.sampling.moves.alchemical import build_morph_kernel
+    from jaxrens.state.mc_state import MCState
+
+    class Flat:
+        def __call__(self, positions, types, cell, mx, ensemble_params=None):
+            return BackendResult(energy=jnp.zeros((), positions.dtype))
+
+    types = jnp.array(
+        [0, 2, 2, 1, 0], jnp.int32
+    )  # scope {0, 2}; 1 is slab-like
+    state = MCState(
+        positions=jnp.zeros((5, 3)),
+        types=types,
+        energy=jnp.asarray(0.0),
+        cell=jnp.eye(3) * 5.0,
+        step_size=jnp.asarray(0.1),
+        step_sizes=jnp.array([0.1]),
+        n_accepted=jnp.zeros(1, jnp.int32),
+        n_proposed=jnp.zeros(1, jnp.int32),
+        max_neighbor_count=jnp.asarray(0, jnp.int32),
+        overflow=jnp.asarray(False),
+        ensemble_params={},
+    )
+    step = build_morph_kernel(Flat(), n_species=3, species=(0, 2))
+    import jax
+
+    keys = jax.random.split(jax.random.key(0), 200)
+    new, info = jax.vmap(lambda k: step(k, state, 1.0))(keys)
+    new_types = np.asarray(new.types)
+    assert np.asarray(info.accepted).all()
+    assert (new_types[:, 3] == 1).all()  # out of scope: never touched
+    assert set(np.unique(new_types)) <= {0, 1, 2}
+    changed = (new_types != np.asarray(types)).sum(axis=1)
+    assert (changed == 1).all()
+
+
+def test_writer_drops_ghosts():
+    from jaxrens.io.trajectory import SurfaceTrajectoryWriter
+    from jaxrens.state.walker import WalkerState
+
+    class Capture:
+        def write_dead_point(self, iteration, walker, energy, cull_rank=None):
+            self.walker = walker
+
+    inner = Capture()
+    w = SurfaceTrajectoryWriter(
+        inner, np.zeros((2, 3)), np.array([1, 1]), ghost_type=0
+    )
+    walker = WalkerState(
+        positions=jnp.arange(9.0).reshape(3, 3),
+        types=jnp.array([0, 1, 0], jnp.int32),
+        energy=jnp.asarray(-1.0),
+        cell=jnp.eye(3),
+        n_atoms=3,
+    )
+    w.write_dead_point(1, walker, -1.0)
+    assert np.asarray(inner.walker.types).tolist() == [1, 1, 1]
+    np.testing.assert_allclose(
+        np.asarray(inner.walker.positions)[2], [3, 4, 5]
+    )
+
+
+@pytest.mark.parametrize("flavor", ["semi_grand", "xrens"])
+def test_replica_exchange_runs_end_to_end(tmp_path, flavor):
+    from ase.io import read
+
+    inter_re = {"flavor": flavor, "re_interval": 1}
+    moves = None
+    if flavor == "semi_grand":
+        inter_re["chemical_potentials"] = [[0.0, -10.0], [0.0, 2.0]]
+        moves = _ghost_config(tmp_path)["moves"] + [
+            {"type": "alchemical_morph", "species": ["Ar", "X"], "weight": 1}
+        ]
+    else:
+        inter_re["composition_targets"] = [[5, 1], [1, 5]]
+    d = _ghost_config(
+        tmp_path,
+        inter_re=inter_re,
+        termination=[{"type": "iteration", "max_iterations": 15}],
+        output={
+            "format": "extxyz",
+            "working_dir": str(tmp_path / "out"),
+            "info_interval": 999,
+            "traj_interval": 5,
+        },
+    )
+    if moves is not None:
+        d["moves"] = moves
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(yaml.safe_dump(d))
+    _main(["run", "-c", str(cfg)])
+
+    out = tmp_path / "out"
+    meta = json.loads((out / "ns.surface.json").read_text())
+    assert meta["ghost_type"] == 0 and meta["n_mobile"] == 6
+    slab = read(str(tmp_path / "slab.extxyz"))
+    for r in range(2):
+        frames = read(str(out / f"ns.run{r:02d}.traj.extxyz"), ":")
+        assert frames
+        for frame in frames:
+            assert "X" not in frame.get_chemical_symbols()
+            np.testing.assert_allclose(
+                frame.positions[:18], slab.positions, atol=1e-4
+            )
+            if flavor == "xrens":
+                assert len(frame) == 18 + (1, 5)[r]

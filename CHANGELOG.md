@@ -35,9 +35,22 @@ then `git tag -a vX.Y.Z`.
   tutorial, LJ adsorbates on LJ(111)
   (`tutorials/05_lj_surface`, files in `examples/tutorials/05_lj_surface/`).
 
+- **Replica exchange and variable composition in slab runs.** A
+  `semi_grand` μ ladder (`inter_re: {flavor: semi_grand}` or a semi-grand
+  ensemble) and an `xrens` composition ladder now work with `surface:`.
+  XRENS replicas start at their own target composition.
+- **Ghost species (`surface.ghost_species`)**: mobile slots that interact
+  with nothing, so morphs and exchanges change the coverage. The resolver
+  checks numerically that the backend ignores them; ghosts get no distance
+  floors and are dropped from trajectory frames.
+- **`alchemical_morph` `species:` scope**: morph only among the named
+  elements. `n_species` is no longer needed with a scope.
+- **Per-species `epsilon` / `sigma` lists for the `lj` backend** in the
+  config (the backend already supported them).
+
 ### Changed
-- **`species_swap`, `reinsert`, `lattice_site` and `layer_hop` are no longer
-  adapted.** None of them has a continuous step size, so the adaptation
+- **`species_swap`, `alchemical_morph`, `reinsert`, `lattice_site` and
+  `layer_hop` are no longer adapted.** None of them has a continuous step size, so the adaptation
   only spent trial evaluations on a value the kernel ignores. They now use
   the `adaptive` flag from the layered-moves work and keep their configured
   `step_size`.

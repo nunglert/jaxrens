@@ -433,11 +433,22 @@ class LJBackendSpec(BaseBackendSpec):
     type: Literal["lj"] = Field(
         default="lj", description="Discriminator selecting this backend."
     )
-    epsilon: float = Field(
-        default=1.0, description="Well depth, in the run's energy units."
+    epsilon: float | list[float] = Field(
+        default=1.0,
+        description=(
+            "Well depth, in the run's energy units.  A list gives one value "
+            "per species in type-code order (geometric mixing for unlike "
+            "pairs); epsilon 0 makes a species non-interacting, e.g. the "
+            "ghost species of a slab run."
+        ),
     )
-    sigma: float = Field(
-        default=1.0, description="Zero-crossing distance of the potential."
+    sigma: float | list[float] = Field(
+        default=1.0,
+        description=(
+            "Zero-crossing distance of the potential.  A list gives one "
+            "value per species (arithmetic mixing); same length as "
+            "``epsilon``."
+        ),
     )
     cutoff: Optional[float] = Field(
         default=None,

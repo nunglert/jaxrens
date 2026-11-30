@@ -930,34 +930,66 @@ class StretchMoveSpec(BaseMoveSpec):
 
 
 class AlchemicalMorphMoveSpec(BaseMoveSpec):
-    """Continuously morph one atom's identity toward another species.
+    """Change one atom's species, so the composition fluctuates.
 
     Unlike ``species_swap``, which exchanges two existing atoms and so
     conserves the composition, a morph changes it — use it for semi-grand
-    runs where the composition is meant to fluctuate.
+    runs where the composition is meant to fluctuate.  The move has no
+    continuous magnitude, so ``step_size`` is ignored and not adapted.
+
+    ``species`` restricts the morph to the named elements: only their atoms
+    are picked, and they only change among them.  In a slab run this keeps
+    mobile atoms off the slab's elements; with a ghost species it turns the
+    morph into adsorption / desorption (``species: [O, X]``).
 
     ::
 
         moves:
-          - {type: alchemical_morph, n_species: 2, step_size: 0.1, weight: 1}
+          - {type: alchemical_morph, n_species: 2, weight: 1}
+          - {type: alchemical_morph, species: [O, X], weight: 1}
     """
-
-    allowed_with_surface: ClassVar[bool] = False
 
     type: Literal["alchemical_morph"] = Field(
         default="alchemical_morph",
         description="Discriminator selecting this move.",
     )
-    n_species: int = Field(
+    n_species: int | None = Field(
+        default=None,
         description=(
-            "Number of species the morph can select among.  Must match "
-            "the species count of the initialised system."
+            "Number of species the morph can select among (type codes "
+            "``0..n_species-1``).  Must match the species count of the "
+            "initialised system.  Not needed with ``species``."
         ),
     )
-    # NOTE: n_species could in principle be derived from len(symbol_map) in
-    # init_resolved, but that would require threading symbol_map through the
-    # resolver to to_descriptor().  Since it is single-valued and small, keeping
-    # it on the spec is a pragmatic trade-off; the inconsistency is flagged here.
+    species: tuple[str, ...] | None = Field(
+        default=None,
+        description=(
+            "Restrict the morph to these elements (at least two): only "
+            "their atoms are picked and they only change among them.  "
+            "Scoped moves are auto-named ``alchemical_morph_<symbols>``."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _need_species_or_count(self) -> "AlchemicalMorphMoveSpec":
+        if self.n_species is None and not self.species:
+            raise ValueError(
+                "alchemical_morph needs n_species or species (the elements "
+                "to morph among)."
+            )
+        if self.species is not None and len(set(self.species)) < 2:
+            raise ValueError(
+                f"alchemical_morph species={list(self.species)} must name at "
+                "least two distinct elements."
+            )
+        return self
+
+    def _effective_name(self) -> str:
+        if self.name is not None:
+            return self.name
+        if self.species:
+            return "alchemical_morph_" + "_".join(self.species)
+        return self.type
 
     def _build_kernel(self) -> Callable:
         return alchemical.build_morph_kernel
@@ -968,10 +1000,24 @@ class AlchemicalMorphMoveSpec(BaseMoveSpec):
         cell_cfg: "CellSpec | None" = None,
         symbol_map: dict[int, str] | None = None,
     ) -> dict[str, Any]:
-        return {"n_species": self.n_species}
+        if not self.species:
+            return {"n_species": self.n_species}
+        codes = _species_codes(
+            self.species, symbol_map, "alchemical_morph", type(self).__name__
+        )
+        n = (
+            self.n_species
+            if self.n_species is not None
+            else (max(symbol_map) + 1 if symbol_map else 0)
+        )
+        return {"n_species": n, "species": codes}
 
     def _mutates(self) -> frozenset[str]:
         return frozenset({"types"})
+
+    def _adaptive(self) -> bool:
+        """A morph has no continuous magnitude; nothing to adapt."""
+        return False
 
 
 class Lattice1DMoveSpec(BaseMoveSpec):

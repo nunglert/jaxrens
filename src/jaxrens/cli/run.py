@@ -1004,6 +1004,12 @@ def run_multi_gpu_from_config(resolved, *, writer_mode: str = "w") -> dict:
     restart_iteration = _restart_iteration_from(resolved.init.restart_state)
 
     n_atoms = positions.shape[-2]
+    if resolved.surface is not None:
+        _write_surface_metadata(
+            working_dir / f"{resolved.output.out_file_prefix}.surface.json",
+            resolved.surface,
+            n_mobile=int(n_atoms),
+        )
     writers = []
     energy_loggers = []
     for r in range(n_total):
@@ -1016,6 +1022,7 @@ def run_multi_gpu_from_config(resolved, *, writer_mode: str = "w") -> dict:
                 resolved.output.format,
                 traj_path,
                 symbol_map,
+                surface=resolved.surface,
                 mode=writer_mode,
                 restart_iteration=restart_iteration,
                 wrap=resolved.output.wrap_atoms,
