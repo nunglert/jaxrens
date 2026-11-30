@@ -194,7 +194,10 @@ def _gmc_wall_chain(n_walkers=3000, n_steps=25, step_size=0.6):
         kernel_kwargs={"n_reflect": 5, "wall": wall},
         step_size=step_size,
         extra_state_fields={
-            "direction": (jnp.ndarray, lambda p, t: jnp.zeros_like(p))
+            "direction": (
+                jnp.ndarray,
+                lambda p, t, cell=None: jnp.zeros_like(p),
+            )
         },
         mutates=frozenset({"positions"}),
     )

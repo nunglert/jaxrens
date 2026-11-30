@@ -22,8 +22,9 @@ of seconds on a CPU and needs nothing but the repo.  Start here.
 Advanced
 --------
 
-Real interatomic potentials, periodic cells with pressure, and
-multi-replica exchange across a pressure ladder. These examples already require 
+Real interatomic potentials, periodic cells with pressure,
+multi-replica exchange across a pressure ladder, and adsorbates on a fixed
+slab. These examples already require 
 a good chunk of simulation time, hence here we only discuss some practical 
 aspects of the input files.
 
@@ -32,3 +33,4 @@ aspects of the input files.
 
    03_lj_npt
    04_mace_run
+   05_lj_surface

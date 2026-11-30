@@ -28,6 +28,19 @@ then `git tag -a vX.Y.Z`.
   offset). The last two need `surface.lattice`.
 - **GMC reflects off the sampling-region wall** in slab runs instead of
   drifting through it and being rejected by the constraint at the end.
+- **`shift: true` for the LJ backend**: cut-and-shifted LJ, zero at the
+  cutoff, as used by Yang et al.
+- **Docs**: a new *Applications* section in the user guide, starting with
+  a page on slab nested sampling (`user/applications/surfaces`), and a
+  tutorial, LJ adsorbates on LJ(111)
+  (`tutorials/05_lj_surface`, files in `examples/tutorials/05_lj_surface/`).
+
+### Changed
+- **`species_swap`, `reinsert`, `lattice_site` and `layer_hop` are no longer
+  adapted.** None of them has a continuous step size, so the adaptation
+  only spent trial evaluations on a value the kernel ignores. They now use
+  the `adaptive` flag from the layered-moves work and keep their configured
+  `step_size`.
 
 ### Fixed
 - **`minimum_distance` with per-pair floors and a model backend.** The

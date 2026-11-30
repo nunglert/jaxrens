@@ -304,9 +304,14 @@ absolute free energies need.
 
 The cell, composition and population are fixed in a slab run, so cell moves,
 ``alchemical_morph``, NPT and semi-grand ensembles, and ``inter_re`` are
-rejected.  ``minimum_distance`` constraints also apply between mobile and
-fixed atoms, and the initial walkers are drawn under them.  GMC reflects off
-the wall instead of drifting through it.
+rejected, and so are the layered-material moves.  ``minimum_distance``
+constraints also apply between mobile and fixed atoms, and the initial
+walkers are drawn under them.  GMC reflects off the wall instead of drifting
+through it.  The jump moves ``reinsert``, ``lattice_site`` and ``layer_hop``
+have no step size, so adaptation leaves them alone.
+
+:doc:`../user/applications/surfaces` explains the model and the moves, and
+:doc:`../tutorials/05_lj_surface` runs a complete example.
 
 .. code-block:: yaml
 

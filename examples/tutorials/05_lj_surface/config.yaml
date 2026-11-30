@@ -1,0 +1,72 @@
+# Lennard-Jones adsorbates on a fixed LJ(111) slab -- slab nested sampling.
+#
+# The setup of Yang, Partay & Wexler, PCCP 26, 13862 (2024): a fixed 5-layer
+# LJ(111) slab with a 4 x 4 surface cell, 4 free particles (coverage 4/16 ML)
+# in a 4 sigma region above it, the LJ potential cut and shifted at 4 sigma.
+# Reduced units throughout (sigma = epsilon = kB = 1).
+#
+# Expected: a broad heat-capacity peak at kT ~ 0.7-1.0 (condensation onto the
+# surface) and a lower one at kT ~ 0.2-0.5 (ordering inside the adlayer).
+#
+# A reduced run: 40 walkers per free particle instead of the paper's 80.
+# About half an hour on a CPU.
+#
+# Run it with (from this directory):
+#     python make_slab.py                 # writes slab.extxyz
+#     jaxrens validate -c config.yaml --full
+#     jaxrens run -c config.yaml
+
+run:
+  n_live: 160
+  n_mcmc_steps: 24
+  n_extra: 7             # walk 8 walkers per iteration in one batch
+  seed: 1
+
+# Stop on the iteration budget only.  The default prior-mass criterion judges
+# convergence of the evidence at beta = 1, which is kT = 1 epsilon in reduced
+# units: it would end the run above the ordering transition.
+termination:
+  - type: iteration
+    max_iterations: 16000
+
+backend:
+  type: lj
+  epsilon: 1.0
+  sigma: 1.0
+  cutoff: 4.0
+  shift: true                  # zero at the cutoff, as in the paper
+  periodic: true
+  supercell_trafo: [2, 2, 1]   # in-plane cell is 3.9 sigma wide
+
+surface:
+  slab_file: slab.extxyz       # fixed atoms + cell, from make_slab.py
+  region_height: 4.0           # = cutoff, as in the paper
+  lattice:                     # printed by make_slab.py
+    a: [1.122462, 0.0, 0.0]
+    b: [0.561231, 0.972081, 0.0]
+    layer_spacing: 0.916486
+    registry_offset: [0.333333, 0.333333]
+
+init:
+  start_species: "18 4"        # the 4 free particles
+  init_distance_criterion: 0.7
+  random_init_max_n_tries: 5000
+
+constraints:                   # a hard core far above any relevant energy
+  - type: minimum_distance
+    d_min: 0.7
+
+moves:
+  - {type: gmc, n_reflect: 8, step_size: 0.3, weight: 4}
+  - {type: single_atom, step_size: 0.2, weight: 2}
+  - {type: reinsert, weight: 1}
+  - {type: lattice_site, weight: 1}
+  - {type: layer_hop, weight: 0.5}
+
+output:
+  format: extxyz
+  working_dir: output
+  out_file_prefix: lj111
+  info_interval: 1000
+  traj_interval: 100
+  checkpoint_interval: 4000

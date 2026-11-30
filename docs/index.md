@@ -10,6 +10,7 @@ myst:
 
 user/introduction
 user/overview
+user/applications/index
 user/mace_models
 user/troubleshooting
 tutorials/index
