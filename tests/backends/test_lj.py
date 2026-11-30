@@ -472,3 +472,43 @@ class TestStartupCutoffWarning:
         assert not any(
             "LJ cutoff vs cell-prior bounds" in m for m in msgs
         ), msgs
+
+
+class TestShift:
+    """``shift=True`` makes each pair's energy vanish at the cutoff."""
+
+    def test_pair_energy_is_zero_at_cutoff(self):
+        lj = create_lj(cutoff=2.5, shift=True)
+        types = jnp.zeros(2, jnp.int32)
+        e = float(
+            lj(_two_atom_positions(2.5 - 1e-4), types, _no_cell()).energy
+        )
+        assert e == pytest.approx(0.0, abs=1e-5)
+
+    def test_shift_is_a_constant_per_pair_inside_cutoff(self):
+        rc = 2.5
+        vc = 4.0 * (rc**-12 - rc**-6)
+        types = jnp.zeros(2, jnp.int32)
+        for r in (1.0, 1.3, 2.0):
+            plain = create_lj(cutoff=rc)(
+                _two_atom_positions(r), types, _no_cell()
+            )
+            shifted = create_lj(cutoff=rc, shift=True)(
+                _two_atom_positions(r), types, _no_cell()
+            )
+            assert float(shifted.energy) == pytest.approx(
+                float(plain.energy) - vc, rel=1e-5
+            )
+
+    def test_per_species_shift_uses_mixed_sigma(self):
+        rc = 3.0
+        lj = create_lj(
+            epsilon=[1.0, 2.0], sigma=[1.0, 1.5], cutoff=rc, shift=True
+        )
+        types = jnp.array([0, 1], jnp.int32)
+        e = float(lj(_two_atom_positions(rc - 1e-4), types, _no_cell()).energy)
+        assert e == pytest.approx(0.0, abs=1e-5)
+
+    def test_shift_needs_cutoff(self):
+        with pytest.raises(ValueError, match="cutoff"):
+            create_lj(shift=True)

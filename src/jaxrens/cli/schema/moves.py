@@ -1051,6 +1051,9 @@ class ReinsertMoveSpec(_SurfaceMoveSpec):
 
     ::
 
+        surface:
+          slab_file: slab.extxyz
+          region_height: 10.0
         moves:
           - {type: reinsert, weight: 1}
           - {type: reinsert, species: O, weight: 1}
@@ -1084,6 +1087,10 @@ class LatticeSiteMoveSpec(_SurfaceMoveSpec):
 
     ::
 
+        surface:
+          slab_file: slab.extxyz
+          region_height: 10.0
+          lattice: {a: [2.556, 0, 0], b: [0, 2.556, 0], layer_spacing: 1.807}
         moves:
           - {type: lattice_site, weight: 2}
     """
@@ -1126,6 +1133,10 @@ class LayerHopMoveSpec(_SurfaceMoveSpec):
 
     ::
 
+        surface:
+          slab_file: slab.extxyz
+          region_height: 10.0
+          lattice: {a: [2.556, 0, 0], b: [0, 2.556, 0], layer_spacing: 1.807}
         moves:
           - {type: layer_hop, weight: 2}
     """

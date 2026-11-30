@@ -1077,7 +1077,10 @@ class TestDocumentedExampleConfig:
     )
     def test_example_covers_every_top_level_key(self):
         documented = set(yaml.safe_load(self._example_yaml()))
-        declared = set(RootSpec.model_fields) - {"interval_units"}
+        # ``surface`` turns the run into a slab run, which forbids the NPT
+        # ensemble and cell moves this bulk example is built around; the
+        # ``surface:`` section of the reference carries its own example.
+        declared = set(RootSpec.model_fields) - {"interval_units", "surface"}
         assert declared - documented == set(), (
             "config sections missing from the documented example: "
             f"{sorted(declared - documented)}"

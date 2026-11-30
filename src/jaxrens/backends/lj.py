@@ -52,6 +52,9 @@ class LJBackend:
         sigma: Length scale.  Same shape rules as ``epsilon``;
             arithmetic Lorentz-Berthelot mixing for cross-species pairs.
         cutoff: Distance cutoff (scalar; applies uniformly across species).
+        shift: Shift every pair so its energy is zero at ``cutoff``
+            (cut-and-shifted LJ).  Removes the energy step at the cutoff;
+            needs a ``cutoff``.
         supercell_trafo: ``(sc_a, sc_b, sc_c)`` integer expansion for
             periodic-image enumeration. Must satisfy
             ``min(perp_distance · sc) >= 2 · r_cut`` to capture every
@@ -67,7 +70,11 @@ class LJBackend:
         sigma: _ScalarOrSeq = 1.0,
         cutoff: float | None = None,
         supercell_trafo: tuple[int, int, int] = (1, 1, 1),
+        shift: bool = False,
     ):
+        if shift and cutoff is None:
+            raise ValueError("LJ shift=True needs a finite cutoff.")
+        self.shift = bool(shift)
         eps_arr = jnp.asarray(epsilon, dtype=jnp.float32)
         sig_arr = jnp.asarray(sigma, dtype=jnp.float32)
         if eps_arr.ndim != sig_arr.ndim:
@@ -192,6 +199,13 @@ class LJBackend:
 
         pair_energy = 4.0 * eps_ij_bcast * (sig_r12 - sig_r6)
 
+        if self.shift:
+            # Value of each pair's potential at the cutoff, same mixing.
+            sig_rc6 = (sig_r2 * r2_safe / self.cutoff**2) ** 3
+            pair_energy = pair_energy - 4.0 * eps_ij_bcast * (
+                sig_rc6**2 - sig_rc6
+            )
+
         if self.cutoff is not None:
             cutoff_mask = r2 < self.cutoff**2
             pair_energy = jnp.where(cutoff_mask, pair_energy, 0.0)
@@ -209,6 +223,7 @@ def create_lj(
     sigma: _ScalarOrSeq = 1.0,
     cutoff: float | None = None,
     supercell_trafo: tuple[int, int, int] = (1, 1, 1),
+    shift: bool = False,
 ) -> LJBackend:
     """Create a Lennard-Jones backend.
 
@@ -225,4 +240,5 @@ def create_lj(
         sigma=sigma,
         cutoff=cutoff,
         supercell_trafo=supercell_trafo,
+        shift=shift,
     )

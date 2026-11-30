@@ -446,6 +446,14 @@ class LJBackendSpec(BaseBackendSpec):
             "``null`` means no cutoff (full all-pairs sum)."
         ),
     )
+    shift: bool = Field(
+        default=False,
+        description=(
+            "Shift the potential so every pair's energy is zero at "
+            "``cutoff`` (cut-and-shifted LJ, as in Yang et al. 2024).  "
+            "Needs a ``cutoff``."
+        ),
+    )
     # Periodic-image expansion for the all-pairs sum. Must satisfy
     # min(perp_distance · sc) >= 2 · cutoff to capture every neighbor;
     # the resolver emits a startup warning if the cell prior permits
@@ -471,6 +479,7 @@ class LJBackendSpec(BaseBackendSpec):
             sigma=self.sigma,
             cutoff=self.cutoff,
             supercell_trafo=self.supercell_trafo,
+            shift=self.shift,
         )
 
 
