@@ -653,6 +653,21 @@ def _validate_cells(
             )
 
 
+# Walkers per chunk in the resolver's initial neighbour-count and energy
+# passes.  Mapping all walkers at once materialises every walker's
+# neighbour/edge tensors together: ~37 GB for 1200 walkers x 136 atoms with
+# MACE.  Chunking (``lax.map(batch_size=...)``, as in burn-in) bounds peak
+# memory and gives identical results.
+_INIT_EVAL_BATCH = 64
+
+
+def _map_walkers(fn, *walker_arrays):
+    """``fn`` over the leading walker axis, ``_INIT_EVAL_BATCH`` at a time."""
+    return jax.lax.map(
+        lambda args: fn(*args), walker_arrays, batch_size=_INIT_EVAL_BATCH
+    )
+
+
 def _compute_initial_energies(
     energy_backend: EnergyBackend,
     types: jnp.ndarray,
@@ -683,22 +698,28 @@ def _compute_initial_energies(
     if ensemble_params_batched is None:
 
         def per_replica(pos_K, types_K, cells_K):
-            return jax.vmap(
-                lambda p, t, c: energy_backend(p, t, c, bucket).energy
-            )(pos_K, types_K, cells_K)
+            return _map_walkers(
+                lambda p, t, c: energy_backend(p, t, c, bucket).energy,
+                pos_K,
+                types_K,
+                cells_K,
+            )
 
         return batcher.wrap_for_batch(per_replica)(positions, types, cells)
 
     def per_replica_ep(pos_K, types_K, cells_K, ep):
-        return jax.vmap(
+        return _map_walkers(
             lambda p, t, c: energy_backend(
                 p,
                 t,
                 c,
                 bucket,
                 ensemble_params=ep,
-            )[0]
-        )(pos_K, types_K, cells_K)
+            )[0],
+            pos_K,
+            types_K,
+            cells_K,
+        )
 
     return batcher.wrap_for_batch(per_replica_ep)(
         positions, types, cells, ensemble_params_batched
@@ -818,7 +839,7 @@ def _finalise_initial_energies_and_counts(
         )
 
         def per_replica_counts(pos_K, cells_K):
-            return jax.vmap(model.max_neighbors_for)(pos_K, cells_K)
+            return _map_walkers(model.max_neighbors_for, pos_K, cells_K)
 
         batched_counts = batcher.wrap_for_batch(per_replica_counts)
         counts = batched_counts(positions, cells)
