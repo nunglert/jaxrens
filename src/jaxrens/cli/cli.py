@@ -246,6 +246,7 @@ def _run_single(resolved, *, writer_mode: str = "w") -> None:
             if resolved.ensemble_params_per_run
             else None
         ),
+        surface=resolved.surface,
     )
 
 

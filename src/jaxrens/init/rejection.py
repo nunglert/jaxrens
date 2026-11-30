@@ -74,9 +74,10 @@ _REJECT_OK = np.int32(0)
 _REJECT_ENERGY = np.int32(1)
 _REJECT_NAN = np.int32(2)
 _REJECT_CLOSE = np.int32(3)
+_REJECT_CONSTRAINT = np.int32(4)
 
 
-@partial(jax.jit, static_argnames=("energy_fn",))
+@partial(jax.jit, static_argnames=("energy_fn", "valid_fn"))
 def _inner_check(
     positions: jnp.ndarray,
     types: jnp.ndarray,
@@ -84,16 +85,23 @@ def _inner_check(
     start_energy_ceiling: jnp.ndarray,
     min_distance: jnp.ndarray,
     energy_fn: Callable,
+    valid_fn: Callable | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Evaluate one candidate configuration.
 
-    `energy_fn` is a static arg, so distinct backend instances cache separately
-    but repeated calls with the same backend reuse the compiled trace.
-    Scalars are dynamic to avoid retracing on minor parameter changes.
+    `energy_fn` and `valid_fn` are static args, so distinct backend instances
+    cache separately but repeated calls with the same backend reuse the
+    compiled trace.  Scalars are dynamic to avoid retracing on minor
+    parameter changes.
     """
     energy = energy_fn(positions, types, cell, 0).energy
 
     too_close = _check_min_distance(positions, cell, min_distance)
+    invalid = (
+        jnp.asarray(False)
+        if valid_fn is None
+        else ~jnp.asarray(valid_fn(positions, types, cell), dtype=bool)
+    )
 
     is_nan = jnp.isnan(energy)
     over_ceiling = energy > start_energy_ceiling
@@ -104,7 +112,11 @@ def _inner_check(
         jnp.where(
             over_ceiling,
             _REJECT_ENERGY,
-            jnp.where(too_close, _REJECT_CLOSE, _REJECT_OK),
+            jnp.where(
+                too_close,
+                _REJECT_CLOSE,
+                jnp.where(invalid, _REJECT_CONSTRAINT, _REJECT_OK),
+            ),
         ),
     )
     return energy, reject_code
@@ -127,6 +139,8 @@ def rejection_sample_positions(
     max_tries: int,
     mode: Literal["uniform", "grid"],
     grid_distance: float,
+    draw_fn: Callable | None = None,
+    valid_fn: Callable | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Draw and reject positions until a valid configuration is found.
 
@@ -145,6 +159,12 @@ def rejection_sample_positions(
         max_tries: Maximum number of draw attempts before raising RuntimeError.
         mode: "uniform" or "grid".
         grid_distance: Grid spacing for grid mode (used by grid_positions_in_cell).
+        draw_fn: Optional ``key -> (n_atoms, 3) positions`` replacing the
+            ``mode`` draw, e.g. a uniform draw over a slab's sampling region.
+        valid_fn: Optional extra predicate ``(positions, types, cell) ->
+            bool`` a candidate must satisfy, e.g. the configuration
+            constraints of the run.  Must be hashable (it is a static JIT
+            argument); a plain function closure is.
 
     Returns:
         (positions, energy): (n_atoms, 3) and scalar jnp.ndarray.
@@ -159,11 +179,14 @@ def rejection_sample_positions(
     n_energy_over_ceiling = 0
     n_nan_energy = 0
     n_atoms_too_close = 0
+    n_constraint_violations = 0
 
     for _attempt in range(max_tries):
         key, subkey = jax.random.split(key)
 
-        if mode == "uniform":
+        if draw_fn is not None:
+            positions = draw_fn(subkey)
+        elif mode == "uniform":
             positions = uniform_positions_in_cell(subkey, cell, n_atoms)
         else:
             try:
@@ -176,7 +199,7 @@ def rejection_sample_positions(
                 ) from exc
 
         energy, reject_code = _inner_check(
-            positions, types, cell, ceiling, min_dist, energy_fn
+            positions, types, cell, ceiling, min_dist, energy_fn, valid_fn
         )
         code = int(reject_code)
 
@@ -189,12 +212,16 @@ def rejection_sample_positions(
             n_nan_energy += 1
         elif code == 3:
             n_atoms_too_close += 1
+        elif code == 4:
+            n_constraint_violations += 1
 
     counters = {
         "n_energy_over_ceiling": n_energy_over_ceiling,
         "n_nan_energy": n_nan_energy,
         "n_atoms_too_close": n_atoms_too_close,
     }
+    if valid_fn is not None:
+        counters["n_constraint_violations"] = n_constraint_violations
     raise RuntimeError(
         f"Rejection sampling failed after {max_tries} attempts: {counters}. "
         f"Tune one of: init.random_initialise_pos, init.pos_randomization_mode, "

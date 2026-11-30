@@ -47,6 +47,19 @@ flip-on-reject still gives reversibility, and the ``Emax`` gate is still
 on the total energy.  Ergodicity comes from composing the per-species
 moves, exactly as it does for ``single_atom``.
 
+Reflecting walls
+----------------
+In a slab run (``surface:``), the mobile atoms are confined to a region
+along the surface normal by a hard constraint.  The constraint gate only
+checks the end of a trajectory, so without help a trajectory drifts straight
+through the wall and the whole move is rejected.  With ``wall`` set, a step
+that leaves any atom outside the region reflects the direction off the wall
+instead of off the energy gradient: the normal component of the direction is
+flipped for exactly the atoms outside.  That operator depends only on the
+position and is an orthogonal involution, so the GMC invariance argument is
+unchanged, and the wall reflection takes priority over the gradient one
+whenever both are violated.
+
 Single-walker function, designed for shard_map(vmap(vmap(...))) wrapping.
 """
 
@@ -60,6 +73,7 @@ from jaxtyping import Array, Float, Key
 
 from jaxrens.backends.base import eval_energy_and_forces
 from jaxrens.sampling.base import MoveInfo
+from jaxrens.surface import in_region
 
 
 def _normalize(
@@ -103,6 +117,7 @@ def build_kernel(
     species: tuple[int, ...] | None = None,
     direction_field: str = "direction",
     refresh_direction: bool = False,
+    wall: tuple | None = None,
 ):
     """Build a Galilean Monte Carlo move kernel.
 
@@ -126,6 +141,9 @@ def build_kernel(
             name, so two scoped moves sharing ``"direction"`` would zero out
             each other's persistence on every call — destroying the very
             thing GMC relies on.
+        wall: ``(normal, period, z_lo, z_hi)`` of a slab run's sampling
+            region, or ``None``.  When set, steps that leave the region
+            reflect off the wall (see the module docstring).
 
     Returns:
         step function: (rng_key, state, Emax) -> (new_state, MoveInfo)
@@ -236,6 +254,16 @@ def build_kernel(
                 reflected_dir = _random_direction(
                     step_key, direction.shape, mask
                 )
+
+            if wall is not None:
+                w_normal, w_period, w_lo, w_hi = wall
+                n_hat = jnp.asarray(w_normal, new_pos.dtype)
+                outside = ~in_region(new_pos, n_hat, w_period, w_lo, w_hi)
+                hit_wall = jnp.any(outside)
+                dn = jnp.where(outside, direction @ n_hat, 0.0)
+                wall_dir = direction - 2.0 * dn[:, None] * n_hat[None, :]
+                reflected_dir = jnp.where(hit_wall, wall_dir, reflected_dir)
+                violated = violated | hit_wall
 
             # Position and energy advance unconditionally — the walker
             # drifts through violated regions.  Only the direction

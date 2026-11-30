@@ -51,6 +51,7 @@ _IMMUTABLE_PATHS: tuple[str, ...] = (
     "ensemble",
     "inter_re",
     "cell",
+    "surface",
 )
 
 # Soft warnings — these are legitimately mutable across restart, but a
@@ -75,7 +76,7 @@ _MISSING = object()
 # Immutable fields whose schema default should stand in for a value missing
 # from an older snapshot (so adding the field to ``_IMMUTABLE_PATHS`` doesn't
 # refuse restarts of runs that predate it).
-_MISSING_DEFAULTS: dict[str, Any] = {"run.n_cull": 1}
+_MISSING_DEFAULTS: dict[str, Any] = {"run.n_cull": 1, "surface": None}
 
 # Interval-counted ``output.*`` fields scaled by ``_apply_interval_units``
 # (resolve.py).  Kept in sync with that list — both convert per_walker counts

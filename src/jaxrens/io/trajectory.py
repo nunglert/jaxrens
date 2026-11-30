@@ -287,6 +287,75 @@ class NullTrajectoryWriter:
         pass
 
 
+class SurfaceTrajectoryWriter:
+    """Put a slab run's fixed atoms back into every frame.
+
+    The walkers of a slab run hold only the mobile atoms (see
+    :class:`jaxrens.backends.frozen.FrozenEnvironment`).  Frames written
+    without the slab would be useless to look at or analyse, so this wrapper
+    prepends the fixed atoms before handing each frame to ``inner``.  The
+    first ``n_fixed`` atoms of every frame are the fixed ones, in the order
+    of ``surface.slab_file``.  Energies are left as sampled (relative to the
+    bare slab).
+    """
+
+    def __init__(self, inner: Any, fixed_positions: Any, fixed_types: Any):
+        self.inner = inner
+        self.fixed_positions = np.asarray(fixed_positions, dtype=np.float32)
+        self.fixed_types = np.asarray(fixed_types, dtype=np.int32)
+        self.n_fixed = int(self.fixed_positions.shape[0])
+
+    def _full_walker(self, walker: Any) -> Any:
+        import jax.numpy as jnp
+
+        from jaxrens.io.formats import ensure_walker_state
+
+        w = ensure_walker_state(walker)
+        positions = np.concatenate(
+            [self.fixed_positions, np.asarray(w.positions, np.float32)]
+        )
+        types = np.concatenate(
+            [self.fixed_types, np.asarray(w.types, np.int32)]
+        )
+        return w.set(
+            positions=jnp.asarray(positions),
+            types=jnp.asarray(types),
+            n_atoms=int(positions.shape[0]),
+        )
+
+    def write_dead_point(
+        self,
+        iteration: int,
+        walker: Any,
+        energy: float,
+        cull_rank: int | None = None,
+    ) -> None:
+        self.inner.write_dead_point(
+            iteration, self._full_walker(walker), energy, cull_rank=cull_rank
+        )
+
+    def write_walker_snapshot(self, iteration: int, walkers: Any) -> None:
+        record = dict(walkers)
+        positions = np.asarray(record["positions"], np.float32)
+        n_walkers = positions.shape[0]
+        fixed = np.broadcast_to(
+            self.fixed_positions, (n_walkers, *self.fixed_positions.shape)
+        )
+        record["positions"] = np.concatenate([fixed, positions], axis=1)
+        types = np.asarray(record["types"], np.int32)
+        if types.ndim == 1:
+            record["types"] = np.concatenate([self.fixed_types, types])
+        else:
+            fixed_t = np.broadcast_to(
+                self.fixed_types, (types.shape[0], self.n_fixed)
+            )
+            record["types"] = np.concatenate([fixed_t, types], axis=1)
+        self.inner.write_walker_snapshot(iteration, record)
+
+    def close(self) -> None:
+        self.inner.close()
+
+
 def _stamp_unvalidated(h5file: Any) -> None:
     """Record any unvalidated code paths this run touched in the file's attrs.
 
@@ -309,9 +378,29 @@ def create_trajectory_writer(
     format: str,
     path: Path | str,
     symbol_map: dict[int, str],
+    surface: Any = None,
     **kwargs: Any,
 ) -> TrajectoryWriter:
-    """Factory for trajectory writers."""
+    """Factory for trajectory writers.
+
+    ``surface`` is the slab geometry of a ``surface:`` run (anything with
+    ``fixed_positions`` and ``fixed_types``); when given, the writer is
+    wrapped in :class:`SurfaceTrajectoryWriter` so frames include the slab.
+    """
+    writer = _create_plain_writer(format, path, symbol_map, **kwargs)
+    if surface is not None and format != "none":
+        return SurfaceTrajectoryWriter(
+            writer, surface.fixed_positions, surface.fixed_types
+        )
+    return writer
+
+
+def _create_plain_writer(
+    format: str,
+    path: Path | str,
+    symbol_map: dict[int, str],
+    **kwargs: Any,
+) -> TrajectoryWriter:
     match format:
         case "extxyz":
             return ExtxyzTrajectoryWriter(path, symbol_map, **kwargs)

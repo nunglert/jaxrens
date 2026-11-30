@@ -70,4 +70,5 @@ def min_distance_descriptor(
         build=build_min_distance,
         build_kwargs={"d_min_matrix": d_min_matrix},
         reject_reason=4,
+        sees_environment=True,
     )

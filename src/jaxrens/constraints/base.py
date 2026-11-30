@@ -73,6 +73,12 @@ class ConstraintDescriptor:
         build_kwargs: Keyword arguments forwarded to ``build``.
         reject_reason: ``MoveInfo.reject_reason`` bucket reported when this
             constraint causes a rejection. Default ``4``.
+        sees_environment: Whether the predicate must also see the fixed
+            atoms of a slab run (see :func:`with_environment`).  ``True``
+            for pairwise constraints such as the minimum distance, where a
+            mobile atom must not overlap a fixed one; ``False`` for per-atom
+            constraints on the mobile atoms only (the sampling region).
+            Irrelevant outside slab runs.
     """
 
     name: str
@@ -80,6 +86,7 @@ class ConstraintDescriptor:
     build: Callable[..., Constraint]
     build_kwargs: dict[str, Any] = field(default_factory=dict)
     reject_reason: int = 4
+    sees_environment: bool = False
 
     def __post_init__(self) -> None:
         unknown = self.depends_on - ASPECTS
@@ -132,3 +139,46 @@ def make_move_gate(
         return ok, reason
 
     return gate
+
+
+def _build_with_environment(
+    *, inner_build, inner_kwargs, fixed_positions, fixed_types
+) -> Constraint:
+    pred = inner_build(**inner_kwargs)
+    fixed_pos = jnp.asarray(fixed_positions, jnp.float32)
+    fixed_t = jnp.asarray(fixed_types, jnp.int32)
+
+    def is_valid(positions, types, cell):
+        full_pos = jnp.concatenate(
+            [fixed_pos.astype(positions.dtype), positions], axis=-2
+        )
+        full_t = jnp.concatenate([fixed_t.astype(types.dtype), types], axis=-1)
+        return pred(full_pos, full_t, cell)
+
+    return is_valid
+
+
+def with_environment(
+    descriptor: ConstraintDescriptor, fixed_positions, fixed_types
+) -> ConstraintDescriptor:
+    """Make ``descriptor`` evaluate on ``[fixed; mobile]`` atoms.
+
+    Used for slab runs, where the walker state holds only the mobile atoms
+    (see :class:`jaxrens.backends.frozen.FrozenEnvironment`).  Descriptors
+    with ``sees_environment=False`` are returned unchanged.  The fixed atoms
+    never move, so ``depends_on`` (and hence which moves are gated) is
+    unchanged.
+    """
+    if not descriptor.sees_environment:
+        return descriptor
+    return dataclasses.replace(
+        descriptor,
+        build=_build_with_environment,
+        build_kwargs={
+            "inner_build": descriptor.build,
+            "inner_kwargs": dict(descriptor.build_kwargs),
+            "fixed_positions": fixed_positions,
+            "fixed_types": fixed_types,
+        },
+        sees_environment=False,
+    )

@@ -10,7 +10,7 @@ side-channel that used to live in ``cli/run.py``.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Union
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Union
 
 import jax.numpy as jnp
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -24,6 +24,7 @@ from jaxrens.sampling.moves import (
     shear,
     single_atom,
     stretch,
+    surface,
     swap,
     toy_1d,
     volume,
@@ -32,6 +33,7 @@ from jaxrens.state.config import MoveConfig
 
 if TYPE_CHECKING:
     from jaxrens.cli.schema.cell import CellSpec
+    from jaxrens.surface import SurfaceGeometry
 
 # ---------------------------------------------------------------------------
 # MoveType literal — kept for backward compatibility with callers that do
@@ -49,6 +51,9 @@ MoveType = Literal[
     "shear",
     "stretch",
     "alchemical_morph",
+    "reinsert",
+    "lattice_site",
+    "layer_hop",
 ]
 
 
@@ -160,6 +165,20 @@ class BaseMoveSpec(BaseModel):
     def _extra_state_fields(self) -> dict[str, tuple[type, Callable]]:
         return {}
 
+    # Moves that only make sense in a slab run (``surface:`` set) say so
+    # here; ``RootSpec`` rejects them otherwise.  Moves that change the cell
+    # or the composition say they are incompatible with a slab run.
+    requires_surface: ClassVar[bool] = False
+    allowed_with_surface: ClassVar[bool] = True
+
+    def _surface_kernel_kwargs(
+        self,
+        surface: "SurfaceGeometry | None",
+        symbol_map: dict[int, str] | None,
+    ) -> dict[str, Any]:
+        """Kernel kwargs derived from the slab geometry (none by default)."""
+        return {}
+
     def _reject_reasons(self) -> frozenset[str]:
         """Return the set of reject-reason buckets this move can emit.
 
@@ -187,6 +206,7 @@ class BaseMoveSpec(BaseModel):
         n_atoms: int | None = None,
         cell_cfg: "CellSpec | None" = None,
         symbol_map: dict[int, str] | None = None,
+        surface: "SurfaceGeometry | None" = None,
     ) -> MoveKernel:
         """Produce the ``MoveKernel`` for ``build_mwg``.
 
@@ -203,13 +223,18 @@ class BaseMoveSpec(BaseModel):
             symbol_map: ``{type_code: element_symbol}`` for the resolved
                 system, as carried by ``ResolvedInit``.  Only species-scoped
                 specs (``gmc`` with ``species``) need it; all others ignore it.
+            surface: Slab geometry of a ``surface:`` run, or ``None``.  Only
+                the surface moves (``reinsert``, ``lattice_site``,
+                ``layer_hop``) read it.
         """
+        kernel_kwargs = self._kernel_kwargs(
+            n_atoms=n_atoms, cell_cfg=cell_cfg, symbol_map=symbol_map
+        )
+        kernel_kwargs.update(self._surface_kernel_kwargs(surface, symbol_map))
         return MoveKernel(
             name=self._effective_name(),
             build_kernel=self._build_kernel(),
-            kernel_kwargs=self._kernel_kwargs(
-                n_atoms=n_atoms, cell_cfg=cell_cfg, symbol_map=symbol_map
-            ),
+            kernel_kwargs=kernel_kwargs,
             weight=self.weight,
             step_size=self.step_size,
             extra_state_fields=self._extra_state_fields(),
@@ -396,6 +421,19 @@ class GMCMoveSpec(BaseMoveSpec):
             kwargs["species"] = codes
             kwargs["direction_field"] = self._direction_field()
         return kwargs
+
+    def _surface_kernel_kwargs(self, surface, symbol_map) -> dict[str, Any]:
+        """In a slab run, reflect trajectories off the region's wall."""
+        if surface is None:
+            return {}
+        return {
+            "wall": (
+                tuple(float(x) for x in surface.normal),
+                float(surface.period),
+                float(surface.z_lo),
+                float(surface.z_hi),
+            )
+        }
 
     def _extra_state_fields(self) -> dict[str, tuple[type, Callable]]:
         return {
@@ -644,6 +682,8 @@ class VolumeMoveSpec(BaseMoveSpec):
           min_volume_per_atom: 0.5
     """
 
+    allowed_with_surface: ClassVar[bool] = False
+
     type: Literal["volume"] = Field(
         default="volume", description="Discriminator selecting this move."
     )
@@ -699,6 +739,8 @@ class ShearMoveSpec(BaseMoveSpec):
           - {type: stretch, step_size: 0.1, weight: 1}
     """
 
+    allowed_with_surface: ClassVar[bool] = False
+
     type: Literal["shear"] = Field(
         default="shear", description="Discriminator selecting this move."
     )
@@ -751,6 +793,8 @@ class StretchMoveSpec(BaseMoveSpec):
           - {type: stretch, step_size: 0.1, weight: 1}
     """
 
+    allowed_with_surface: ClassVar[bool] = False
+
     type: Literal["stretch"] = Field(
         default="stretch", description="Discriminator selecting this move."
     )
@@ -801,6 +845,8 @@ class AlchemicalMorphMoveSpec(BaseMoveSpec):
           - {type: alchemical_morph, n_species: 2, step_size: 0.1, weight: 1}
     """
 
+    allowed_with_surface: ClassVar[bool] = False
+
     type: Literal["alchemical_morph"] = Field(
         default="alchemical_morph",
         description="Discriminator selecting this move.",
@@ -846,6 +892,8 @@ class Lattice1DMoveSpec(BaseMoveSpec):
           - {type: distance_1d, step_size: 0.3, weight: 1.0}
     """
 
+    allowed_with_surface: ClassVar[bool] = False
+
     type: Literal["lattice_1d"] = Field(
         default="lattice_1d",
         description="Discriminator selecting this move.",
@@ -890,6 +938,8 @@ class Distance1DMoveSpec(BaseMoveSpec):
           - {type: distance_1d, step_size: 0.3, weight: 1.0}
     """
 
+    allowed_with_surface: ClassVar[bool] = False
+
     type: Literal["distance_1d"] = Field(
         default="distance_1d",
         description="Discriminator selecting this move.",
@@ -897,6 +947,221 @@ class Distance1DMoveSpec(BaseMoveSpec):
 
     def _build_kernel(self) -> Callable:
         return toy_1d.build_distance_kernel
+
+
+# ---------------------------------------------------------------------------
+# Surface (slab) moves — need ``surface:`` in the config
+# ---------------------------------------------------------------------------
+
+
+class _SurfaceMoveSpec(BaseMoveSpec):
+    """Shared fields of the single-atom jump moves for slab runs.
+
+    These moves have no continuous magnitude, so the inherited
+    ``step_size`` / ``target_acceptance`` fields do nothing.
+    """
+
+    requires_surface: ClassVar[bool] = True
+    needs_lattice: ClassVar[bool] = False
+
+    species: tuple[str, ...] | None = Field(
+        default=None,
+        description=(
+            "Restrict the move to atoms of the named element(s).  A bare "
+            "symbol is accepted as a one-element list.  Omit to let any "
+            "mobile atom move.  Scoped moves are auto-named "
+            "``<type>_<symbols>``."
+        ),
+    )
+
+    @field_validator("species", mode="before")
+    @classmethod
+    def _wrap_bare_symbol(cls, v: Any) -> Any:
+        return (v,) if isinstance(v, str) else v
+
+    def _effective_name(self) -> str:
+        if self.name is not None:
+            return self.name
+        if self.species:
+            return self.type + "_" + "_".join(self.species)  # type: ignore[attr-defined]
+        return self.type  # type: ignore[attr-defined]
+
+    def _species_codes(
+        self, symbol_map: dict[int, str] | None
+    ) -> tuple[int, ...] | None:
+        if not self.species:
+            return None
+        if symbol_map is None:
+            raise ValueError(
+                f"{self.type} with species=... requires symbol_map from the "  # type: ignore[attr-defined]
+                "resolver."
+            )
+        code_of = {sym: code for code, sym in symbol_map.items()}
+        unknown = [s for s in self.species if s not in code_of]
+        if unknown:
+            raise ValueError(
+                f"{self.type} species {unknown} not present in the system "  # type: ignore[attr-defined]
+                f"(symbols: {sorted(code_of)})."
+            )
+        return tuple(code_of[s] for s in self.species)
+
+    def _require_surface(self, surface: "SurfaceGeometry | None"):
+        if surface is None:
+            raise ValueError(
+                f"Move {self.type!r} needs a slab run: set the 'surface:' "  # type: ignore[attr-defined]
+                "section of the config."
+            )
+        if self.needs_lattice and surface.lattice is None:
+            raise ValueError(
+                f"Move {self.type!r} needs the surface lattice: set "  # type: ignore[attr-defined]
+                "'surface.lattice' (a, b, layer_spacing, registry_offset)."
+            )
+        return surface
+
+    def _common_kwargs(self, symbol_map) -> dict[str, Any]:
+        codes = self._species_codes(symbol_map)
+        return {} if codes is None else {"species": codes}
+
+
+def _default_max_jump(surface: "SurfaceGeometry") -> int:
+    """Smallest jump range that reaches across half the supercell.
+
+    Larger ranges alias onto the same sites under the periodic boundary, so
+    they only skew which site is proposed; any value >= 1 is valid.
+    """
+    import math
+
+    import numpy as np
+
+    lat = surface.lattice
+    assert lat is not None
+    basis = np.stack([lat.a, lat.b]).T
+    coeffs, *_ = np.linalg.lstsq(
+        basis, np.asarray(surface.cell[:2]).T, rcond=None
+    )
+    return max(1, math.ceil(float(np.abs(coeffs).max()) / 2))
+
+
+class ReinsertMoveSpec(_SurfaceMoveSpec):
+    """Move one mobile atom to a uniformly random point of the region.
+
+    The "random displacement" move of Riccius et al.: an independence
+    proposal that rescues atoms stranded in the gas phase or trapped in a
+    poor site, which a local move would need many steps to free.
+
+    ::
+
+        moves:
+          - {type: reinsert, weight: 1}
+          - {type: reinsert, species: O, weight: 1}
+    """
+
+    type: Literal["reinsert"] = Field(
+        default="reinsert", description="Discriminator selecting this move."
+    )
+
+    def _build_kernel(self) -> Callable:
+        return surface.build_reinsert_kernel
+
+    def _surface_kernel_kwargs(self, surface_geom, symbol_map):
+        geom = self._require_surface(surface_geom)
+        return {
+            "cell_a": tuple(float(x) for x in geom.cell[0]),
+            "cell_b": tuple(float(x) for x in geom.cell[1]),
+            "normal": tuple(float(x) for x in geom.normal),
+            "z_lo": float(geom.z_lo),
+            "z_hi": float(geom.z_hi),
+            **self._common_kwargs(symbol_map),
+        }
+
+
+class LatticeSiteMoveSpec(_SurfaceMoveSpec):
+    """Translate one mobile atom by a surface lattice vector ``i a + j b``.
+
+    The "lattice site step" of Riccius et al.: hops an adsorbate between
+    equivalent sites in one move, across barriers GMC rarely crosses.
+    Needs ``surface.lattice``.
+
+    ::
+
+        moves:
+          - {type: lattice_site, weight: 2}
+    """
+
+    type: Literal["lattice_site"] = Field(
+        default="lattice_site",
+        description="Discriminator selecting this move.",
+    )
+    needs_lattice: ClassVar[bool] = True
+    max_jump: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Largest ``|i|``, ``|j|`` of the jump.  Default: enough to reach "
+            "half-way across the supercell."
+        ),
+    )
+
+    def _build_kernel(self) -> Callable:
+        return surface.build_lattice_site_kernel
+
+    def _surface_kernel_kwargs(self, surface_geom, symbol_map):
+        geom = self._require_surface(surface_geom)
+        lat = geom.lattice
+        return {
+            "lattice_a": tuple(float(x) for x in lat.a),
+            "lattice_b": tuple(float(x) for x in lat.b),
+            "max_jump": self.max_jump or _default_max_jump(geom),
+            **self._common_kwargs(symbol_map),
+        }
+
+
+class LayerHopMoveSpec(_SurfaceMoveSpec):
+    """Translate one mobile atom to a site of the layer above or below.
+
+    The "lattice up/down step" of Riccius et al.: the jump is
+    ``+-(o_a a + o_b b + d n) + i a + j b`` with ``o`` the registry offset
+    and ``d`` the layer spacing.  It removes adatom-vacancy pairs that GMC
+    leaves behind.  Needs ``surface.lattice``.
+
+    ::
+
+        moves:
+          - {type: layer_hop, weight: 2}
+    """
+
+    type: Literal["layer_hop"] = Field(
+        default="layer_hop", description="Discriminator selecting this move."
+    )
+    needs_lattice: ClassVar[bool] = True
+    max_jump: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Largest ``|i|``, ``|j|`` of the extra in-plane translation.  "
+            "Default: enough to reach half-way across the supercell."
+        ),
+    )
+
+    def _build_kernel(self) -> Callable:
+        return surface.build_layer_hop_kernel
+
+    def _surface_kernel_kwargs(self, surface_geom, symbol_map):
+        geom = self._require_surface(surface_geom)
+        lat = geom.lattice
+        return {
+            "lattice_a": tuple(float(x) for x in lat.a),
+            "lattice_b": tuple(float(x) for x in lat.b),
+            "normal": tuple(float(x) for x in geom.normal),
+            "layer_spacing": float(lat.layer_spacing),
+            "registry_offset": tuple(lat.registry_offset),
+            "max_jump": (
+                self.max_jump
+                if self.max_jump is not None
+                else _default_max_jump(geom)
+            ),
+            **self._common_kwargs(symbol_map),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -917,6 +1182,9 @@ MoveSpec = Annotated[
         ShearMoveSpec,
         StretchMoveSpec,
         AlchemicalMorphMoveSpec,
+        ReinsertMoveSpec,
+        LatticeSiteMoveSpec,
+        LayerHopMoveSpec,
     ],
     Field(discriminator="type"),
 ]

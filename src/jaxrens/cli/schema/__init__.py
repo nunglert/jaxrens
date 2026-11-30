@@ -42,6 +42,7 @@ from jaxrens.cli.schema.moves import (
 from jaxrens.cli.schema.output import OutputSpec
 from jaxrens.cli.schema.root import RootSpec
 from jaxrens.cli.schema.run import RunSpec
+from jaxrens.cli.schema.surface import SurfaceLatticeSpec, SurfaceSpec
 from jaxrens.cli.schema.termination import (
     BaseTerminationSpec,
     EnergyTerminationSpec,
@@ -89,6 +90,8 @@ __all__ = [
     "SingleAtomMoveSpec",
     "SingleAtomSweepMoveSpec",
     "StretchMoveSpec",
+    "SurfaceLatticeSpec",
+    "SurfaceSpec",
     "TemperatureTerminationSpec",
     "TerminationSpec",
     "VolumeMoveSpec",

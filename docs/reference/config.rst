@@ -281,3 +281,60 @@ Omitting the key (the default) means no constraints and zero overhead.
 
 .. yaml-variants:: jaxrens.cli.schema.constraints.ConstraintSpec
    :prefix: constraints[]
+
+
+``surface:`` — slab runs
+------------------------
+
+Optional.  Turns the run into slab nested sampling, following the
+three-region setup of Yang, Pártay and Wexler (PCCP 2024) that Riccius et al.
+(2026) used for Cu(100) oxidation:
+
+1. a **fixed slab**, read from ``slab_file``, which also fixes the cell;
+2. a **sampling region** of height ``region_height`` above the slab, where
+   the mobile atoms start as an ideal gas and are held by a reflective wall;
+3. the rest of the cell along ``c``, left as **vacuum**.
+
+The walkers hold only the mobile atoms, from ``init.start_species`` (or a
+restart file).  The slab enters every energy evaluation, and every energy is
+reported relative to the bare slab.  Trajectory frames list the slab atoms
+first.  ``<prefix>.surface.json`` records the region, the bare-slab energy
+``e_ref`` and ``log_prior_volume`` (``N_mobile · log V_region``), which
+absolute free energies need.
+
+The cell, composition and population are fixed in a slab run, so cell moves,
+``alchemical_morph``, NPT and semi-grand ensembles, and ``inter_re`` are
+rejected.  ``minimum_distance`` constraints also apply between mobile and
+fixed atoms, and the initial walkers are drawn under them.  GMC reflects off
+the wall instead of drifting through it.
+
+.. code-block:: yaml
+
+   surface:
+     slab_file: cu100_c4x4_slab.extxyz   # fixed atoms + cell
+     region_height: 15.0                 # Angstrom above the top slab layer
+     lattice:                            # only for lattice_site / layer_hop
+       a: [2.556, 0.0, 0.0]
+       b: [0.0, 2.556, 0.0]
+       layer_spacing: 1.807
+       registry_offset: [0.5, 0.5]       # fcc(100); [1/3, 1/3] for fcc(111)
+   init:
+     start_species: "29 24, 8 16"        # the mobile atoms
+     random_init_max_n_tries: 10000      # whole-walker rejection under the floors
+   constraints:
+     - type: minimum_distance
+       d_min: {Cu-Cu: 1.7, Cu-O: 1.3, O-O: 0.9}
+   moves:
+     - {type: gmc, weight: 7.5, n_reflect: 10}
+     - {type: reinsert, weight: 1}       # random point of the region
+     - {type: species_swap, weight: 1}
+     - {type: lattice_site, weight: 2}   # i a + j b
+     - {type: layer_hop, weight: 2}      # to the layer above / below
+
+.. yaml-section:: jaxrens.cli.schema.surface.SurfaceSpec
+   :prefix: surface
+   :no-docstring:
+
+.. yaml-section:: jaxrens.cli.schema.surface.SurfaceLatticeSpec
+   :prefix: surface.lattice
+   :no-docstring:

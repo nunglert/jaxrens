@@ -176,6 +176,38 @@ def _recompute_max_neighbor_counts(
     return flat_counts.reshape(leading_shape)
 
 
+def _has_softcore(backend: Any) -> bool:
+    """Whether a soft-core term is already present, also behind a slab wrapper.
+
+    In a slab run the soft core sits inside the
+    :class:`~jaxrens.backends.frozen.FrozenEnvironment` (so it sees the
+    mobile-fixed pairs), one level below the Hamiltonian built here.
+    """
+    from jaxrens.backends.frozen import FrozenEnvironment
+
+    while True:
+        if isinstance(backend, Hamiltonian):
+            if any(isinstance(t, SoftCoreTerm) for t in backend.terms):
+                return True
+            backend = backend.model
+        elif isinstance(backend, FrozenEnvironment):
+            backend = backend.inner
+        else:
+            return False
+
+
+def _write_surface_metadata(path: Path, surface: Any, n_mobile: int) -> None:
+    """Record a slab run's geometry, ``log Gamma_0`` and ``e_ref`` as JSON.
+
+    Post-processing needs ``log_prior_volume`` for absolute free energies,
+    and ``e_ref`` to put energies back on the absolute scale.  Written on
+    every (re)start; the content depends only on the config.
+    """
+    import json
+
+    path.write_text(json.dumps(surface.summary(n_mobile), indent=2) + "\n")
+
+
 def _move_config_to_descriptor(mc: MoveConfig) -> MoveKernel:
     """Convert a ``MoveConfig`` dataclass to a ``MoveKernel``.
 
@@ -269,8 +301,15 @@ def run_from_config(
     base_backend: Any = None,
     writer_mode: str = "w",
     ensemble_params: dict | None = None,
+    surface: Any = None,
 ) -> dict:
     """Run NS from typed config objects.
+
+    ``surface``: slab geometry of a ``surface:`` run
+    (``ResolvedConfig.surface``).  ``base_backend`` must then already be the
+    :class:`~jaxrens.backends.frozen.FrozenEnvironment` the resolver built;
+    this function only uses ``surface`` to put the slab back into the
+    trajectory output and to record the slab metadata.
 
     ``base_backend`` (preferred): a pre-built ``EnergyBackend``, e.g. the one
     populated on ``ResolvedConfig.energy_backend`` by the resolver via
@@ -304,8 +343,8 @@ def run_from_config(
     # Soft-core term.  The resolver already adds it to the ``base_backend``
     # it hands over; only add it here if it is not present yet (legacy
     # ``BackendConfig``-only path), so the soft core is never counted twice.
-    if backend_config.softcore_repulsion is not None and not any(
-        isinstance(t, SoftCoreTerm) for t in hamiltonian.terms
+    if backend_config.softcore_repulsion is not None and not _has_softcore(
+        hamiltonian
     ):
         hamiltonian = hamiltonian.with_terms(
             SoftCoreTerm(**backend_config.softcore_repulsion)
@@ -406,6 +445,13 @@ def run_from_config(
         int(restart_state.iteration) if restart_state is not None else 0
     )
 
+    if surface is not None:
+        _write_surface_metadata(
+            working_dir / f"{output_config.out_file_prefix}.surface.json",
+            surface,
+            n_mobile=int(initial_positions.shape[-2]),
+        )
+
     traj_path = (
         working_dir
         / f"{output_config.out_file_prefix}.traj.{output_config.format}"
@@ -414,6 +460,7 @@ def run_from_config(
         output_config.format,
         traj_path,
         symbol_map,
+        surface=surface,
         mode=writer_mode,
         restart_iteration=restart_iteration,
         wrap=output_config.wrap_atoms,
@@ -1393,6 +1440,12 @@ def run_sharded_from_config(resolved, *, writer_mode: str = "w") -> dict:
     restart_iteration = _restart_iteration_from(resolved.init.restart_state)
 
     n_atoms = positions.shape[-2]
+    if resolved.surface is not None:
+        _write_surface_metadata(
+            working_dir / f"{resolved.output.out_file_prefix}.surface.json",
+            resolved.surface,
+            n_mobile=int(n_atoms),
+        )
     traj_path = (
         working_dir
         / f"{resolved.output.out_file_prefix}.traj.{resolved.output.format}"
@@ -1401,6 +1454,7 @@ def run_sharded_from_config(resolved, *, writer_mode: str = "w") -> dict:
         resolved.output.format,
         traj_path,
         symbol_map,
+        surface=resolved.surface,
         mode=writer_mode,
         restart_iteration=restart_iteration,
         wrap=resolved.output.wrap_atoms,

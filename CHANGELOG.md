@@ -9,6 +9,33 @@ The version is derived from git tags by `setuptools-scm` (tag `v0.1.0` →
 version `0.1.0`). To cut a release: add a dated section below, merge to `main`,
 then `git tag -a vX.Y.Z`.
 
+## [Unreleased]
+
+### Added
+- **Slab nested sampling (`surface:`).** The setup of Yang et al. (PCCP
+  2024), as used by Riccius et al. (2026): a fixed slab from
+  `surface.slab_file`, a sampling region of `region_height` above it with a
+  reflective wall, and vacuum above that. Walkers hold only the mobile atoms;
+  the slab is folded into the energy by the new `FrozenEnvironment` backend
+  wrapper, and energies are relative to the bare slab. Initial walkers are
+  an ideal gas in the region, drawn under the configured constraints, which
+  also see the slab. Trajectory frames include the slab (first), and
+  `<prefix>.surface.json` records the region, `e_ref` and `log_prior_volume`.
+  Canonical, single-population runs only for now.
+- **Surface moves** `reinsert` (one atom to a random point of the region),
+  `lattice_site` (one atom by a surface lattice vector) and `layer_hop` (one
+  atom to a site of the layer above or below, with a configurable registry
+  offset). The last two need `surface.lattice`.
+- **GMC reflects off the sampling-region wall** in slab runs instead of
+  drifting through it and being rejected by the constraint at the end.
+
+### Fixed
+- **`minimum_distance` with per-pair floors and a model backend.** The
+  threshold matrix was indexed `0..n_species-1`, but model backends (MACE,
+  NeuralIL, nequix) use z-table indices as type codes, so building it failed
+  with a `KeyError` whenever the codes were not `0..n_species-1`. The matrix
+  is now sized by the largest type code.
+
 ## [0.8.0] — 2026-11-09
 
 ### Fixed

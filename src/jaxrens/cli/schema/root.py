@@ -23,6 +23,7 @@ from jaxrens.cli.schema.inter_re import InterRESpec
 from jaxrens.cli.schema.moves import MoveSpec
 from jaxrens.cli.schema.output import OutputSpec
 from jaxrens.cli.schema.run import RunSpec
+from jaxrens.cli.schema.surface import SurfaceSpec
 from jaxrens.cli.schema.termination import TerminationSpec
 
 
@@ -160,6 +161,15 @@ class RootSpec(BaseModel):
             "entirely."
         ),
     )
+    surface: SurfaceSpec | None = Field(
+        default=None,
+        description=(
+            "Slab nested sampling: a fixed slab read from a file plus a "
+            "sampling region above it for the mobile atoms (Yang et al. "
+            "2024).  The cell is the slab's and stays fixed; the walkers "
+            "hold only the mobile atoms.  Omit for bulk and cluster runs."
+        ),
+    )
     constraints: list[ConstraintSpec] = Field(
         default_factory=list,
         description=(
@@ -197,6 +207,58 @@ class RootSpec(BaseModel):
         if isinstance(v, dict):
             return [v]
         return v
+
+    @model_validator(mode="after")
+    def _check_surface(self) -> "RootSpec":
+        """Cross-check a slab run against the rest of the config.
+
+        A slab run has a fixed cell, a fixed composition and a single
+        population.  Settings that contradict that are rejected here, on the
+        YAML keys that cause them, rather than failing deep in the resolver.
+        Surface-only moves are rejected when ``surface`` is absent.
+        """
+        surface_moves = [
+            m._effective_name()
+            for m in self.moves
+            if getattr(m, "requires_surface", False)
+        ]
+        if self.surface is None:
+            if surface_moves:
+                raise ValueError(
+                    f"Moves {surface_moves} need a slab run: add a "
+                    "'surface:' section (slab_file, region_height)."
+                )
+            return self
+
+        bad_moves = [
+            m._effective_name()
+            for m in self.moves
+            if not getattr(m, "allowed_with_surface", True)
+        ]
+        if bad_moves:
+            raise ValueError(
+                f"Moves {bad_moves} change the cell or the composition, which "
+                "a slab run keeps fixed.  Remove them or drop 'surface:'."
+            )
+        if self.init.start_species is None and self.init.restart_file is None:
+            raise ValueError(
+                "A slab run takes its mobile atoms from init.start_species "
+                "(or init.restart_file to resume).  start_config_file and "
+                "start_walker_set are not supported with 'surface:'; the "
+                "fixed atoms come from surface.slab_file."
+            )
+        if self.ensemble.type != "nvt":
+            raise ValueError(
+                f"ensemble.type={self.ensemble.type!r} is not supported for "
+                "slab runs yet; a slab run is canonical (fixed cell, fixed "
+                "composition).  Use the default 'nvt'."
+            )
+        if self.inter_re is not None:
+            raise ValueError(
+                "inter_re is not supported for slab runs yet (a slab run is "
+                "a single population)."
+            )
+        return self
 
     @model_validator(mode="after")
     def _warn_unusual_per_walker_intervals(self) -> "RootSpec":

@@ -104,7 +104,10 @@ class MinDistanceConstraintSpec(BaseConstraintSpec):
     def to_descriptor(
         self, *, symbol_map: dict[int, str]
     ) -> ConstraintDescriptor:
-        n_types = len(symbol_map)
+        # Type codes are indices into the backend's z-table for model
+        # backends, so they need not be contiguous: size the matrix by the
+        # largest code, not by the number of species.
+        n_types = max(symbol_map) + 1
         matrix = np.zeros((n_types, n_types), dtype=np.float32)
 
         if isinstance(self.d_min, dict):
@@ -118,9 +121,10 @@ class MinDistanceConstraintSpec(BaseConstraintSpec):
                     f"{sorted(unknown)} not present in the system "
                     f"(symbols: {sorted(known_symbols)})."
                 )
-            for i in range(n_types):
-                for j in range(n_types):
-                    key = frozenset({symbol_map[i], symbol_map[j]})
+            matrix[:, :] = default
+            for i, sym_i in symbol_map.items():
+                for j, sym_j in symbol_map.items():
+                    key = frozenset({sym_i, sym_j})
                     matrix[i, j] = pairs.get(key, default)
         else:
             if self.d_min < 0.0:
@@ -132,7 +136,9 @@ class MinDistanceConstraintSpec(BaseConstraintSpec):
         # A move that only relabels species can change validity only when the
         # thresholds actually differ across pairs; flag type-dependence so
         # such moves are gated exactly when (and only when) necessary.
-        type_dependent = bool(matrix.min() != matrix.max())
+        codes = sorted(symbol_map)
+        used = matrix[np.ix_(codes, codes)]
+        type_dependent = bool(used.min() != used.max())
         return min_distance_descriptor(matrix, type_dependent=type_dependent)
 
 
