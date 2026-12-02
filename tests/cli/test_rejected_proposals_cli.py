@@ -102,7 +102,7 @@ def _config(tmp_path, pressure, *, rejected=None, n_live=8):
     }
 
 
-def _check_frames(path):
+def _check_frames(path, batch_interval=None, single=True):
     frames = ase.io.read(path, ":")
     assert frames
     for a in frames:
@@ -116,8 +116,17 @@ def _check_frames(path):
         )
         assert a.info["n_eligible"] >= 1
         assert a.get_chemical_symbols().count("Li") == 3
+        if a.info["batch"]:
+            assert (a.info["iter"] + 1) % batch_interval == 0
+        else:
+            assert a.info["single"]
+        assert not a.info["single"] or single
     iters = [a.info["iter"] for a in frames]
-    assert iters == sorted(set(iters))
+    assert iters == sorted(iters)
+    singles = [a.info["iter"] for a in frames if a.info["single"]]
+    assert singles == sorted(set(singles))
+    assert max(iters.count(i) for i in iters) <= (batch_interval or 1)
+    return frames
 
 
 class TestSchema:
@@ -137,6 +146,51 @@ class TestSchema:
         del cfg["output"]["rejected_proposals"]
         resolved = resolve(RootSpec.model_validate(cfg))
         assert resolved.output.rejected_proposals is None
+
+    def test_batch_interval(self, tmp_path):
+        rejected = {
+            "max_excess_per_atom": 2.0,
+            "single": False,
+            "batch_interval": 5,
+        }
+        cfg = _config(tmp_path, 0.0, rejected=rejected)
+        resolved = resolve(RootSpec.model_validate(cfg))
+        assert resolved.output.rejected_proposals == ProposalRecorder(
+            max_excess_per_atom=2.0, single=False, batch_interval=5
+        )
+
+    def test_batch_interval_follows_interval_units(self, tmp_path):
+        # Same units as traj_interval: n_live / n_cull = 8 iterations per
+        # walker sweep.
+        cfg = _config(
+            tmp_path,
+            0.0,
+            rejected={"max_excess_per_atom": 2.0, "batch_interval": 0.5},
+        )
+        cfg["interval_units"] = "per_walker"
+        cfg["output"]["traj_interval"] = 0.25
+        resolved = resolve(RootSpec.model_validate(cfg))
+        assert resolved.output.traj_interval == 2
+        assert resolved.output.rejected_proposals.batch_interval == 4
+
+        cfg["interval_units"] = "absolute"
+        cfg["output"]["rejected_proposals"]["batch_interval"] = 4
+        resolved = resolve(RootSpec.model_validate(cfg))
+        assert resolved.output.rejected_proposals.batch_interval == 4
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"batch_interval": 0},
+            {"batch_interval": -0.5},
+            {"single": False},
+        ],
+    )
+    def test_bad_modes(self, tmp_path, bad):
+        rejected = {"max_excess_per_atom": 2.0, **bad}
+        cfg = _config(tmp_path, 0.0, rejected=rejected)
+        with pytest.raises(pydantic.ValidationError):
+            RootSpec.model_validate(cfg)
 
     @pytest.mark.parametrize("bad", [0.0, -1.0])
     def test_max_excess_must_be_positive(self, tmp_path, bad):
@@ -174,6 +228,31 @@ class TestRuns:
         resolved = resolve(RootSpec.model_validate(_config(tmp_path, 0.0)))
         _run_single(resolved)
         _check_frames(tmp_path / "out" / "ns.rejected.extxyz")
+
+    @pytest.mark.parametrize("single", [False, True])
+    def test_batch_writes_several_frames_of_one_iteration(
+        self, tmp_path, single
+    ):
+        from jaxrens.cli.cli import _run_single
+
+        rejected = {
+            "max_excess_per_atom": MAX_EXCESS,
+            "single": single,
+            "batch_interval": 3,
+        }
+        cfg = _config(tmp_path, 0.0, rejected=rejected)
+        # Longer chains: several eligible proposals in one iteration.
+        cfg["run"].update(n_mcmc_steps=30, n_extra=4)
+        _run_single(resolve(RootSpec.model_validate(cfg)))
+        frames = _check_frames(
+            tmp_path / "out" / "ns.rejected.extxyz",
+            batch_interval=3,
+            single=single,
+        )
+        iters = [a.info["iter"] for a in frames]
+        assert max(iters.count(i) for i in iters) > 1
+        off_batch = [a for a in frames if not a.info["batch"]]
+        assert bool(off_batch) == single
 
     def test_two_pressures_write_one_file_each(self, tmp_path, monkeypatch):
         from jaxrens.cli.run import run_multi_gpu_from_config

@@ -27,6 +27,8 @@ class RejectedProposalsSpec(BaseModel):
           rejected_proposals:
             max_excess_per_atom: 0.025   # eV/atom above E_max, NS potential
             moves: [stacking_shift_3, layer_slide_Li]   # optional
+            single: true           # default: 1 every traj_interval iters
+            batch_interval: 10     # optional: 10 of every 10th iteration
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -51,12 +53,50 @@ class RejectedProposalsSpec(BaseModel):
         ),
     )
 
+    single: bool = Field(
+        default=True,
+        description=(
+            "Keep one proposal of every ``traj_interval``-th iteration, "
+            "drawn uniformly over its eligible ones."
+        ),
+    )
+    # int|float like the other intervals: scaled by ``interval_units``.
+    batch_interval: int | float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Every ``batch_interval`` iterations, keep ``batch_interval`` "
+            "proposals of that iteration, drawn uniformly without "
+            "replacement over its eligible ones (fewer if it had fewer): "
+            "several configurations from the same contour.  Same units as "
+            "``traj_interval`` (``interval_units``): in ``per_walker`` mode "
+            "0.05 means every 0.05 * n_live / n_cull iterations, and as "
+            "many proposals.  Combines with "
+            "``single``; frames carry the flags ``single`` and ``batch``."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _something_to_keep(self):
+        if not self.single and self.batch_interval is None:
+            raise ValueError(
+                "rejected_proposals: nothing to keep; set single: "
+                "true or a batch_interval."
+            )
+        return self
+
     def to_recorder(self):
         from jaxrens.sampling.rejected import ProposalRecorder
 
         return ProposalRecorder(
             max_excess_per_atom=float(self.max_excess_per_atom),
             moves=tuple(self.moves) if self.moves is not None else None,
+            single=bool(self.single),
+            batch_interval=(
+                None
+                if self.batch_interval is None
+                else max(1, round(self.batch_interval))
+            ),
         )
 
 
@@ -305,8 +345,9 @@ class OutputSpec(BaseModel):
         description=(
             "Keep configurations proposed by jump moves and rejected by "
             "the NS energy contour, by less than ``max_excess_per_atom`` "
-            "per atom: one per "
-            "iteration, written every ``traj_interval`` iterations to "
+            "per atom: one of every ``traj_interval``-th iteration and/or "
+            "``batch_interval`` of every ``batch_interval``-th iteration, "
+            "written to "
             "``<prefix>[.runNN].rejected.extxyz``.  Unset (default) records "
             "nothing and leaves the sampler unchanged.  Not available with "
             "``shard_n_gpu > 1``."

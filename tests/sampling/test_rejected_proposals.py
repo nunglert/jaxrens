@@ -5,8 +5,10 @@ configuration they proposed.  With a ``ProposalRecorder`` the MWG wrapper
 marks a proposal *eligible* when it was rejected only because its energy
 is above the contour, by less than ``max_excess_per_atom`` per atom, and
 comes from a
-selected move.  ``ns_step`` keeps one eligible proposal per iteration,
-drawn uniformly, and the callback writes it to its own extxyz file.
+selected move.  ``ns_step`` draws ``K`` eligible proposals per iteration,
+uniformly without replacement, and the callback writes the first one
+every ``traj_interval`` iterations (``single``) and/or all of every
+``K``-th iteration's (``batch_interval = K``) to their own extxyz file.
 """
 
 import ase.io
@@ -16,6 +18,7 @@ import numpy as np
 import pytest
 
 from jaxrens.backends.lj import create_lj
+from jaxrens.sampling.base import MoveInfo
 from jaxrens.sampling.batch_descriptor import SingleRun, VmapRuns
 from jaxrens.sampling.move_kernel import MoveKernel
 from jaxrens.sampling.moves import single_atom
@@ -26,7 +29,12 @@ from jaxrens.sampling.moves.layered_moves import (
     make_sheet_id_initializer,
 )
 from jaxrens.sampling.mwg import build_mwg
-from jaxrens.sampling.rejected import ProposalRecorder
+from jaxrens.sampling.rejected import (
+    ProposalRecorder,
+    draw_proposals,
+    empty_reservoir,
+    update_reservoir,
+)
 from tests._layered import LI, C
 from tests._layered import graphite as _graphite
 
@@ -258,6 +266,123 @@ class TestMwgRecorder:
         with pytest.raises(ValueError, match="max_excess_per_atom"):
             ProposalRecorder(max_excess_per_atom=bad)
 
+    @pytest.mark.parametrize("bad", [0, -2])
+    def test_batch_interval_must_be_positive(self, bad):
+        with pytest.raises(ValueError, match="batch_interval"):
+            ProposalRecorder(max_excess_per_atom=1.0, batch_interval=bad)
+
+    def test_something_must_be_kept(self):
+        with pytest.raises(ValueError, match="nothing to keep"):
+            ProposalRecorder(max_excess_per_atom=1.0, single=False)
+
+    @pytest.mark.parametrize(
+        "single, batch_interval, n_slots",
+        [(True, None, 1), (False, 4, 4), (True, 4, 4)],
+    )
+    def test_info_carries_one_slot_per_draw(
+        self, single, batch_interval, n_slots
+    ):
+        _, per_move, state = self._setup(
+            ProposalRecorder(
+                max_excess_per_atom=1.0,
+                single=single,
+                batch_interval=batch_interval,
+            )
+        )
+        for idx in (0, 1):
+            _, info = per_move[idx](state, jax.random.key(0), 1e12)
+            assert info.proposal_slots.shape == (n_slots,)
+
+
+# ---------------------------------------------------------------------------
+# Reservoirs and the draw over chains
+# ---------------------------------------------------------------------------
+
+
+def _offer_all(eligible, n_slots, key):
+    """Run one chain's reservoir over a sequence of offered proposals.
+
+    Proposal ``i`` carries ``i`` as its energy, so the draw can be traced
+    back to it.
+    """
+    blank = MoveInfo(accepted=False, log_likelihood=0.0, n_evaluations=0)
+    template = type(
+        "W",
+        (),
+        {
+            "positions": jnp.zeros((2, 3)),
+            "cell": jnp.zeros((3, 3)),
+            "types": jnp.zeros(2, jnp.int32),
+            "energy": jnp.zeros(()),
+        },
+    )
+    reservoir = empty_reservoir(template, n_slots)
+
+    def body(res, x):
+        i, ok, k = x
+        info = blank._replace(
+            proposal_positions=jnp.zeros((2, 3)),
+            proposal_cell=jnp.zeros((3, 3)),
+            proposal_energy=i.astype(jnp.float32),
+            proposal_eligible=ok,
+        )
+        return update_reservoir(res, info, jnp.zeros(2, jnp.int32), k), None
+
+    n = len(eligible)
+    xs = (jnp.arange(n), jnp.asarray(eligible), jax.random.split(key, n))
+    return jax.lax.scan(body, reservoir, xs)[0]
+
+
+class TestReservoirDraw:
+    # Three chains seeing 1, 6 and 0 eligible proposals among 9 offered;
+    # proposal ids are offset per chain so that they are all distinct.
+    ELIGIBLE = (
+        [False] * 4 + [True] + [False] * 4,
+        [True, False, True, True, False, True, True, True, False],
+        [False] * 9,
+    )
+
+    def _draw(self, n_slots, key):
+        k_res, k_draw = jax.random.split(key)
+        res = jax.vmap(lambda e, k: _offer_all(e, n_slots, k))(
+            jnp.asarray(self.ELIGIBLE), jax.random.split(k_res, 3)
+        )
+        res["energy"] = res["energy"] + 100.0 * jnp.arange(3)[:, None]
+        return draw_proposals(res, k_draw)
+
+    def test_counts_and_filled(self):
+        out = self._draw(4, jax.random.key(0))
+        assert int(out["n_eligible"]) == 7
+        np.testing.assert_array_equal(out["filled"], [True] * 4)
+        out = self._draw(9, jax.random.key(0))
+        np.testing.assert_array_equal(out["filled"], [True] * 7 + [False] * 2)
+
+    def test_no_repeats_and_only_eligible(self):
+        eligible_ids = {
+            100 * c + i
+            for c, row in enumerate(self.ELIGIBLE)
+            for i, ok in enumerate(row)
+            if ok
+        }
+        for seed in range(20):
+            out = self._draw(4, jax.random.key(seed))
+            ids = [int(e) for e in np.asarray(out["energy"])]
+            assert len(set(ids)) == 4
+            assert set(ids) <= eligible_ids
+
+    def test_every_eligible_proposal_equally_likely(self):
+        n_trials, n_slots = 4000, 3
+        outs = jax.vmap(lambda k: self._draw(n_slots, k))(
+            jax.random.split(jax.random.key(1), n_trials)
+        )
+        ids, counts = np.unique(
+            np.asarray(outs["energy"]).astype(int), return_counts=True
+        )
+        assert len(ids) == 7
+        # Each of the 7 is drawn with probability 3/7.
+        expected = n_trials * n_slots / 7
+        np.testing.assert_allclose(counts, expected, rtol=0.08)
+
 
 # ---------------------------------------------------------------------------
 # ns_step / run_ns
@@ -273,7 +398,7 @@ class _Collect:
             {
                 "emax": np.asarray(info["emax"]),
                 "rejected": jax.tree.map(
-                    np.asarray, info.get("rejected_proposal")
+                    np.asarray, info.get("rejected_proposals")
                 ),
             }
         )
@@ -338,31 +463,74 @@ class TestNsStep:
 
     def test_recorded_proposals_are_just_above_the_contour(self, runs):
         (_, infos, moves), _ = runs
-        selected = ProposalRecorder(max_excess_per_atom=1.0).selected(moves)
-        backend = _backend()
-        found = [i for i in infos if bool(i["rejected"]["found"])]
+        _check_proposals(infos, moves, self.MAX_EXCESS)
+        assert all(i["rejected"]["filled"].shape == (1,) for i in infos)
+        found = [i for i in infos if i["rejected"]["filled"][0]]
         assert len(found) > len(infos) // 2
-        for i in found:
-            rej = i["rejected"]
-            energy = backend(
-                jnp.asarray(rej["positions"]),
-                jnp.asarray(rej["types"]),
-                jnp.asarray(rej["cell"]),
-                0,
-            ).energy
-            # float32, summed in another order than inside the jitted step
-            np.testing.assert_allclose(rej["energy"], energy, rtol=1e-4)
-            assert rej["energy"] >= i["emax"]
-            n_atoms = len(rej["types"])
-            assert rej["energy"] - i["emax"] < self.MAX_EXCESS * n_atoms
-            assert selected[int(rej["move_idx"])]
-            assert int(rej["n_eligible"]) >= 1
 
     def test_no_eligible_proposal_reports_not_found(self):
         recorder = ProposalRecorder(max_excess_per_atom=1e-30)
         _, infos, _ = _run(recorder, n_iter=5)
-        assert not any(bool(i["rejected"]["found"]) for i in infos)
+        assert not any(i["rejected"]["filled"].any() for i in infos)
         assert all(int(i["rejected"]["n_eligible"]) == 0 for i in infos)
+
+
+def _check_proposals(infos, moves, max_excess):
+    selected = ProposalRecorder(max_excess_per_atom=1.0).selected(moves)
+    backend = _backend()
+    for i in infos:
+        rej = i["rejected"]
+        n_filled = int(rej["filled"].sum())
+        # The filled slots come first, one per eligible proposal up to
+        # the number of slots.
+        assert n_filled == min(len(rej["filled"]), int(rej["n_eligible"]))
+        assert rej["filled"][:n_filled].all()
+        for s in range(n_filled):
+            energy = backend(
+                jnp.asarray(rej["positions"][s]),
+                jnp.asarray(rej["types"][s]),
+                jnp.asarray(rej["cell"][s]),
+                0,
+            ).energy
+            # float32, summed in another order than inside the jitted step
+            np.testing.assert_allclose(rej["energy"][s], energy, rtol=1e-4)
+            assert rej["energy"][s] >= i["emax"]
+            n_atoms = len(rej["types"][s])
+            assert rej["energy"][s] - i["emax"] < max_excess * n_atoms
+            assert selected[int(rej["move_idx"][s])]
+
+
+class TestNsStepBatch:
+    MAX_EXCESS = 1.5
+    INTERVAL = 4
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def runs(cls):
+        recorder = ProposalRecorder(
+            max_excess_per_atom=cls.MAX_EXCESS, batch_interval=cls.INTERVAL
+        )
+        return _run(recorder, n_iter=20), _run(None, n_iter=20)
+
+    def test_recording_does_not_change_the_sampling(self, runs):
+        (res_on, infos_on, _), (res_off, infos_off, _) = runs
+        np.testing.assert_allclose(
+            [i["emax"] for i in infos_on],
+            [i["emax"] for i in infos_off],
+            rtol=1e-6,
+        )
+        np.testing.assert_allclose(
+            res_on["positions"], res_off["positions"], atol=1e-5
+        )
+
+    def test_several_distinct_proposals_per_iteration(self, runs):
+        (_, infos, moves), _ = runs
+        _check_proposals(infos, moves, self.MAX_EXCESS)
+        full = [i for i in infos if i["rejected"]["filled"].all()]
+        assert full
+        for i in full:
+            pos = i["rejected"]["positions"].reshape(self.INTERVAL, -1)
+            assert len(np.unique(pos, axis=0)) == self.INTERVAL
 
 
 # ---------------------------------------------------------------------------
@@ -370,27 +538,41 @@ class TestNsStep:
 # ---------------------------------------------------------------------------
 
 
-def _fake_info(n_runs, found, iteration_energy=1.0):
+def _fake_info(n_runs, n_filled, n_slots=1, iteration_energy=1.0):
+    """``n_filled[r]`` proposals for run ``r``, in ``n_slots`` slots."""
     pos, typ, cell = _bilayer()
     n = len(typ)
+    filled = np.arange(n_slots)[None, :] < np.asarray(n_filled)[:, None]
+    shape = (n_runs, n_slots)
     rej = {
-        "found": np.asarray(found, dtype=bool),
-        "n_eligible": np.asarray([3 if f else 0 for f in found], np.int32),
-        "positions": np.broadcast_to(pos, (n_runs, n, 3)).copy(),
-        "types": np.broadcast_to(typ, (n_runs, n)).copy(),
-        "cell": np.broadcast_to(cell, (n_runs, 3, 3)).copy(),
-        "energy": np.full(n_runs, iteration_energy + 0.5),
-        "move_idx": np.full(n_runs, 2, np.int32),
+        "filled": filled,
+        "n_eligible": np.asarray(n_filled, np.int32) * 2,
+        "positions": np.broadcast_to(pos, (*shape, n, 3)).copy(),
+        "types": np.broadcast_to(typ, (*shape, n)).copy(),
+        "cell": np.broadcast_to(cell, (*shape, 3, 3)).copy(),
+        "energy": iteration_energy
+        + 0.5
+        + 0.1 * np.arange(n_slots)
+        + np.zeros(shape),
+        "move_idx": np.full(shape, 2, np.int32),
     }
     return {
         "emax": np.full(n_runs, iteration_energy),
-        "rejected_proposal": rej,
+        "rejected_proposals": rej,
         "_batcher": VmapRuns(n_runs=n_runs),
     }
 
 
 class TestCallback:
-    def _callback(self, tmp_path, n_runs, interval=2, mode="w", restart=0):
+    def _callback(
+        self,
+        tmp_path,
+        n_runs,
+        mode="w",
+        restart=0,
+        single_interval=1,
+        batch_interval=None,
+    ):
         from jaxrens.cli.monitor import RejectedProposalCallback
         from jaxrens.io.trajectory import RejectedProposalWriter
 
@@ -404,47 +586,117 @@ class TestCallback:
             for r in range(n_runs)
         ]
         names = [m.name for m in _moves(48)]
-        return RejectedProposalCallback(writers, names, interval=interval)
+        return RejectedProposalCallback(
+            writers,
+            names,
+            single_interval=single_interval,
+            batch_interval=batch_interval,
+        )
 
-    def test_writes_found_proposals_at_the_interval(self, tmp_path):
+    def _read(self, tmp_path, r):
+        return ase.io.read(tmp_path / f"ns.run{r:02d}.rejected.extxyz", ":")
+
+    def test_writes_every_found_proposal(self, tmp_path):
         cb = self._callback(tmp_path, 2)
-        for it in range(6):
-            cb.on_iteration(it, None, _fake_info(2, [True, it != 2]))
+        for it in range(4):
+            cb.on_iteration(it, None, _fake_info(2, [1, int(it != 2)]))
         cb.on_finish(None)
 
-        run0 = ase.io.read(tmp_path / "ns.run00.rejected.extxyz", ":")
-        run1 = ase.io.read(tmp_path / "ns.run01.rejected.extxyz", ":")
-        assert [a.info["iter"] for a in run0] == [0, 2, 4]
-        assert [a.info["iter"] for a in run1] == [0, 4]
-        a = run0[0]
+        assert [a.info["iter"] for a in self._read(tmp_path, 0)] == [
+            0,
+            1,
+            2,
+            3,
+        ]
+        assert [a.info["iter"] for a in self._read(tmp_path, 1)] == [0, 1, 3]
+        a = self._read(tmp_path, 0)[0]
         assert a.info["move"] == "layer_slide_C"
         assert a.info["ns_energy"] == pytest.approx(1.5)
         assert a.info["emax"] == pytest.approx(1.0)
         assert a.info["excess"] == pytest.approx(0.5)
         assert a.info["excess_per_atom"] == pytest.approx(0.5 / len(a))
-        assert a.info["n_eligible"] == 3
+        assert a.info["n_eligible"] == 2
+        assert a.info["single"] and not a.info["batch"]
         assert a.get_chemical_symbols().count("Li") == 3
 
+    def test_batch_writes_the_proposals_of_every_interval_th_iteration(
+        self, tmp_path
+    ):
+        cb = self._callback(
+            tmp_path, 2, single_interval=None, batch_interval=3
+        )
+        for it in range(9):
+            info = _fake_info(2, [3, 2 if it == 5 else 0], n_slots=3)
+            cb.on_iteration(it, None, info)
+        cb.on_finish(None)
+
+        run0 = self._read(tmp_path, 0)
+        assert [a.info["iter"] for a in run0] == [2, 2, 2, 5, 5, 5, 8, 8, 8]
+        assert [a.info["ns_energy"] for a in run0[:3]] == pytest.approx(
+            [1.5, 1.6, 1.7]
+        )
+        assert all(a.info["batch"] for a in run0)
+        assert not any(a.info["single"] for a in run0)
+        assert [a.info["iter"] for a in self._read(tmp_path, 1)] == [5, 5]
+
+    def test_both_write_the_shared_proposal_once(self, tmp_path):
+        cb = self._callback(tmp_path, 1, single_interval=2, batch_interval=3)
+        for it in range(7):
+            cb.on_iteration(it, None, _fake_info(1, [3], n_slots=3))
+        cb.on_finish(None)
+
+        frames = self._read(tmp_path, 0)
+        rows = [
+            (a.info["iter"], a.info["single"], a.info["batch"]) for a in frames
+        ]
+        assert rows == [
+            (0, True, False),
+            (2, True, True),
+            (2, False, True),
+            (2, False, True),
+            (4, True, False),
+            (5, False, True),
+            (5, False, True),
+            (5, False, True),
+            (6, True, False),
+        ]
+        # The single proposal is the first draw.
+        single = [a for a in frames if a.info["single"]]
+        assert [a.info["ns_energy"] for a in single] == pytest.approx(
+            [1.5] * 4
+        )
+
+    def test_single_follows_its_interval(self, tmp_path):
+        cb = self._callback(tmp_path, 1, single_interval=3)
+        for it in range(7):
+            cb.on_iteration(it, None, _fake_info(1, [1]))
+        frames = self._read(tmp_path, 0)
+        assert [a.info["iter"] for a in frames] == [0, 3, 6]
+
     def test_single_run_info(self, tmp_path):
-        cb = self._callback(tmp_path, 1, interval=1)
-        info = _fake_info(1, [True])
+        cb = self._callback(
+            tmp_path, 1, single_interval=None, batch_interval=2
+        )
+        info = _fake_info(1, [2], n_slots=2)
         info = {
             "emax": info["emax"][0],
-            "rejected_proposal": jax.tree.map(
-                lambda x: x[0], info["rejected_proposal"]
+            "rejected_proposals": jax.tree.map(
+                lambda x: x[0], info["rejected_proposals"]
             ),
             "_batcher": SingleRun(),
         }
-        cb.on_iteration(0, None, info)
-        assert (
-            len(ase.io.read(tmp_path / "ns.run00.rejected.extxyz", ":")) == 1
-        )
+        cb.on_iteration(1, None, info)
+        assert len(self._read(tmp_path, 0)) == 2
 
     def test_restart_drops_frames_past_the_checkpoint(self, tmp_path):
-        cb = self._callback(tmp_path, 1, interval=1)
+        cb = self._callback(tmp_path, 1)
         for it in range(5):
-            cb.on_iteration(it, None, _fake_info(1, [True]))
-        cb = self._callback(tmp_path, 1, interval=1, mode="a", restart=3)
-        cb.on_iteration(3, None, _fake_info(1, [True]))
-        frames = ase.io.read(tmp_path / "ns.run00.rejected.extxyz", ":")
-        assert [a.info["iter"] for a in frames] == [0, 1, 2, 3]
+            cb.on_iteration(it, None, _fake_info(1, [1]))
+        cb = self._callback(tmp_path, 1, mode="a", restart=3)
+        cb.on_iteration(3, None, _fake_info(1, [1]))
+        assert [a.info["iter"] for a in self._read(tmp_path, 0)] == [
+            0,
+            1,
+            2,
+            3,
+        ]

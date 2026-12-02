@@ -143,7 +143,8 @@ class OutputConfig:
 
     # Rejected-proposal recording (``jaxrens.sampling.rejected``): a
     # ``ProposalRecorder`` passed to ``build_mwg``, or ``None`` (default) to
-    # record nothing.  Written every ``traj_interval`` iterations to
+    # record nothing.  Its ``single`` proposals are written every
+    # ``traj_interval`` iterations, its batches every ``batch_interval``, to
     # ``<prefix>[.runNN].rejected.extxyz``.
     rejected_proposals: Any = None
 

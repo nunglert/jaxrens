@@ -45,6 +45,9 @@ class MoveInfo(NamedTuple):
     ``proposal_eligible`` is set by the MWG wrapper: the proposal was
     rejected by the energy contour alone, by less than the recorder's
     ``max_excess_per_atom``, and comes from a selected move.
+    ``proposal_slots`` is a placeholder whose length (static) is the
+    recorder's ``n_slots``, the number of proposals ``ns_step`` draws per
+    iteration; its values are unused.
     """
 
     accepted: jnp.ndarray  # bool scalar
@@ -63,3 +66,4 @@ class MoveInfo(NamedTuple):
     proposal_energy: jnp.ndarray | None = None
     proposal_valid: jnp.ndarray | None = None
     proposal_eligible: jnp.ndarray | None = None
+    proposal_slots: jnp.ndarray | None = None

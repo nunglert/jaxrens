@@ -43,6 +43,7 @@ _NO_PROPOSAL = dict(
     proposal_energy=None,
     proposal_valid=None,
     proposal_eligible=None,
+    proposal_slots=None,
 )
 
 
@@ -136,6 +137,9 @@ def build_mwg(
         """
         if recorder is None:
             return info._replace(**_NO_PROPOSAL)
+        info = info._replace(
+            proposal_slots=jnp.zeros((recorder.n_slots,), dtype=bool)
+        )
         if not desc.records_proposal:
             return info._replace(
                 proposal_positions=state.positions,

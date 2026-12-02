@@ -1395,29 +1395,55 @@ class TrajectoryCallback:
 
 
 class RejectedProposalCallback:
-    """Write each run's recorded rejected proposal every ``interval`` iters.
+    """Write each run's recorded rejected proposals.
 
-    Reads ``info["rejected_proposal"]`` (set by ``ns_step`` when the
-    ``step_fn`` was built with a ``ProposalRecorder``) and writes it with
-    one :class:`~jaxrens.io.trajectory.RejectedProposalWriter` per run,
-    skipping runs where no proposal was eligible.  Works for single and
-    batched runs alike: the batcher in ``info`` flattens the run axes.
+    Reads ``info["rejected_proposals"]`` (set by ``ns_step`` when the
+    ``step_fn`` was built with a ``ProposalRecorder``): up to ``K``
+    proposals of the iteration, drawn uniformly without replacement over
+    its eligible ones, the first draw first.  With ``single_interval``
+    it writes the first one on iterations 0, ``single_interval``, ...;
+    with ``batch_interval = K`` it writes all of them on iterations
+    ``K - 1``, ``2K - 1``, ... (every ``K``-th one).  On an iteration
+    that is both, the single proposal is one of the batch and is written
+    once, with both flags set.  One :class:`~jaxrens.io.trajectory.RejectedProposalWriter` per
+    run; works for single and batched runs alike, the batcher in ``info``
+    flattens the run axes.
     """
 
     def __init__(
-        self, writers: list, move_names: list[str], interval: int = 1
+        self,
+        writers: list,
+        move_names: list[str],
+        *,
+        single_interval: int | None = 1,
+        batch_interval: int | None = None,
     ):
         self.writers = list(writers)
         self.move_names = list(move_names)
-        self.interval = max(1, int(interval))
+        self.single_interval = (
+            None if single_interval is None else max(1, int(single_interval))
+        )
+        self.batch_interval = batch_interval
 
     def on_iteration(self, iteration: int, ns_state: Any, info: dict) -> None:
-        rejected = info.get("rejected_proposal")
-        if rejected is None or iteration % self.interval:
+        rejected = info.get("rejected_proposals")
+        if rejected is None:
+            return
+        batch = (
+            self.batch_interval is not None
+            and (iteration + 1) % self.batch_interval == 0
+        )
+        single = (
+            self.single_interval is not None
+            and iteration % self.single_interval == 0
+        )
+        if not (batch or single):
             return
         flatten = info["_batcher"].flatten
-        found = np.asarray(flatten(rejected["found"]))
-        if not found.any():
+        filled = np.asarray(flatten(rejected["filled"]))  # (runs, slots)
+        if not batch:
+            filled = filled[:, :1]
+        if not filled.any():
             return
         positions = np.asarray(flatten(rejected["positions"]))
         types = np.asarray(flatten(rejected["types"]))
@@ -1426,27 +1452,29 @@ class RejectedProposalCallback:
         moves = np.asarray(flatten(rejected["move_idx"]))
         n_eligible = np.asarray(flatten(rejected["n_eligible"]))
         emax = np.asarray(flatten(jnp.asarray(info["emax"])), np.float64)
-        if len(found) != len(self.writers):
+        if len(filled) != len(self.writers):
             raise RuntimeError(
-                f"RejectedProposalCallback: {len(found)} runs but "
+                f"RejectedProposalCallback: {len(filled)} runs but "
                 f"{len(self.writers)} writers."
             )
-        for r in np.flatnonzero(found):
-            cell = cells[r]
+        for r, s in zip(*np.nonzero(filled)):
+            cell = cells[r, s]
             walker = WalkerState(
-                positions=jnp.asarray(positions[r]),
-                types=jnp.asarray(types[r]),
-                energy=jnp.asarray(energies[r]),
+                positions=jnp.asarray(positions[r, s]),
+                types=jnp.asarray(types[r, s]),
+                energy=jnp.asarray(energies[r, s]),
                 cell=jnp.asarray(cell) if np.any(cell != 0) else None,
-                n_atoms=int(positions.shape[1]),
+                n_atoms=int(positions.shape[2]),
             )
             self.writers[r].write_proposal(
                 iteration,
                 walker,
-                float(energies[r]),
+                float(energies[r, s]),
                 float(emax[r]),
-                self.move_names[int(moves[r])],
+                self.move_names[int(moves[r, s])],
                 int(n_eligible[r]),
+                single=single and s == 0,
+                batch=batch,
             )
 
     def on_finish(self, ns_state: Any) -> None:

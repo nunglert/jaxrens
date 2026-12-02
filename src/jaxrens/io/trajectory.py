@@ -280,9 +280,11 @@ class RejectedProposalWriter:
     Each frame's ``info`` holds ``iter``, ``ns_energy`` (the proposal's NS
     potential), ``emax`` (the contour that rejected it), ``excess``
     (``ns_energy - emax``, per cell) and ``excess_per_atom``, ``move`` (the
-    move's name) and ``n_eligible``
-    (eligible proposals that iteration; the frame is one of them, drawn
-    uniformly).  Always extxyz, whatever ``output.format`` is: the files are
+    move's name), ``n_eligible`` (eligible proposals that iteration; the
+    frames of an iteration are drawn from them uniformly, without
+    replacement), and the flags ``single`` (the iteration's one proposal)
+    and ``batch`` (one of a batch iteration's proposals); a frame can be
+    both.  Always extxyz, whatever ``output.format`` is: the files are
     small and meant to be read with ASE.  See
     :mod:`jaxrens.sampling.rejected`.
     """
@@ -314,6 +316,9 @@ class RejectedProposalWriter:
         emax: float,
         move: str,
         n_eligible: int,
+        *,
+        single: bool = True,
+        batch: bool = False,
     ) -> None:
         from ase.io import write as ase_write
 
@@ -327,6 +332,8 @@ class RejectedProposalWriter:
         atoms.info["excess_per_atom"] = (energy - emax) / len(atoms)
         atoms.info["move"] = move
         atoms.info["n_eligible"] = n_eligible
+        atoms.info["single"] = bool(single)
+        atoms.info["batch"] = bool(batch)
         if self.wrap and any(atoms.get_pbc()):
             atoms.wrap()
         append = (self._mode == "a") or not self._first_write

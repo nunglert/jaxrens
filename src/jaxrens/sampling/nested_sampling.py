@@ -34,8 +34,8 @@ from jaxrens.sampling.batch_descriptor import (
 from jaxrens.sampling.inter_re_manager import InterREManager
 from jaxrens.sampling.moves.replica_exchange import make_swap_kernel
 from jaxrens.sampling.rejected import (
+    draw_proposals,
     empty_reservoir,
-    pick_one,
     update_reservoir,
 )
 from jaxrens.sampling.run_loop import (  # noqa: F401  (re-exported; no longer used in annotations)
@@ -564,8 +564,9 @@ def ns_step(
     )
 
     # A step_fn built with a ProposalRecorder marks the proposals the
-    # contour rejects; each chain then keeps one (see sampling.rejected).
-    recording = _records_proposals(
+    # contour rejects; each chain then keeps ``n_slots`` of them (see
+    # sampling.rejected).  0 when recording is off.
+    n_slots = _proposal_slots(
         step_fn,
         jax.tree.map(lambda x: x[0], walk_batch),
         all_mcmc_keys[0, 0],
@@ -587,7 +588,7 @@ def ns_step(
             new_state, info = step_fn(
                 step_key, state, potential_max, move_key=step_move_key
             )
-            if recording:
+            if n_slots:
                 # Its own key, folded off the step key: the move draws
                 # stay exactly those of a run without recording.
                 reservoir = update_reservoir(
@@ -642,7 +643,7 @@ def ns_step(
                 n_grad_evals,
             )
 
-        reservoir = empty_reservoir(walker) if recording else None
+        reservoir = empty_reservoir(walker, n_slots) if n_slots else None
         (final, reservoir), (
             accepted_arr,
             n_acc_arr,
@@ -741,20 +742,22 @@ def ns_step(
         "n_evaluations_per_move": agg_n_evals,  # (n_moves,) int32
         "n_grad_evaluations_per_move": agg_n_grad_evals,  # (n_moves,) int32
     }
-    if recording:
-        # One of this iteration's rejected proposals, uniformly over all
-        # chains' eligible ones (keys folded off: sampling unchanged).
-        info["rejected_proposal"] = pick_one(
+    if n_slots:
+        # Up to ``n_slots`` of this iteration's rejected proposals, drawn
+        # uniformly over all chains' eligible ones (keys folded off:
+        # sampling unchanged).
+        info["rejected_proposals"] = draw_proposals(
             reservoirs, jax.random.fold_in(key_mcmc, 1)
         )
     return new_ns_state, info
 
 
-def _records_proposals(step_fn, walker, key, potential_max, move_key) -> bool:
-    """Whether ``step_fn`` marks eligible rejected proposals (static).
+def _proposal_slots(step_fn, walker, key, potential_max, move_key) -> int:
+    """How many rejected proposals to keep per iteration (static; 0: off).
 
     Decided from the output structure of one abstract step: a ``step_fn``
-    from ``build_mwg(..., recorder=...)`` sets ``proposal_eligible``.
+    from ``build_mwg(..., recorder=...)`` sets ``proposal_slots``, whose
+    length is the recorder's ``n_slots``.
     """
     _, info = jax.eval_shape(
         lambda w, k, c, mk: step_fn(k, w, c, move_key=mk),
@@ -763,7 +766,9 @@ def _records_proposals(step_fn, walker, key, potential_max, move_key) -> bool:
         potential_max,
         move_key,
     )
-    return info.proposal_eligible is not None
+    if info.proposal_slots is None:
+        return 0
+    return int(info.proposal_slots.shape[0])
 
 
 # ---------------------------------------------------------------------------
@@ -949,7 +954,7 @@ def ns_step_sharded(
     local_batch = jax.tree.map(_take_my_chains, walk_batch_p)
     local_keys = _take_my_chains(all_mcmc_keys_p)
 
-    if _records_proposals(
+    if _proposal_slots(
         step_fn,
         jax.tree.map(lambda x: x[0], local_batch),
         local_keys[0, 0],

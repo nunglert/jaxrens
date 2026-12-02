@@ -118,6 +118,7 @@ def _apply_interval_units(root: RootSpec) -> RootSpec:
         output.{acc_rates_interval,max_neighbors_interval}
         output.collision_check_interval
         output.flush_interval
+        output.rejected_proposals.batch_interval  (None preserved)
         run.max_iterations  (None preserved)
         termination[iteration].max_iterations
         inter_re.re_interval
@@ -144,6 +145,15 @@ def _apply_interval_units(root: RootSpec) -> RootSpec:
             "flush_interval",
         )
     }
+    rejected = root.output.rejected_proposals
+    if rejected is not None:
+        output_upd["rejected_proposals"] = rejected.model_copy(
+            update={
+                "batch_interval": _scale_interval(
+                    rejected.batch_interval, factor=factor
+                )
+            }
+        )
     run_upd = {
         "max_iterations": _scale_interval(
             root.run.max_iterations, factor=factor

@@ -266,7 +266,10 @@ def _rejected_proposal_callback(
     return RejectedProposalCallback(
         writers,
         [d.name for d in move_descriptors],
-        interval=output.traj_interval,
+        single_interval=(
+            output.traj_interval if output.rejected_proposals.single else None
+        ),
+        batch_interval=output.rejected_proposals.batch_interval,
     )
 
 
