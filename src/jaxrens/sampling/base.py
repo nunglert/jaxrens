@@ -34,6 +34,17 @@ class MoveInfo(NamedTuple):
     as assigned by the MWG wrapper (0-based, matching move_descriptors order).
     Individual move kernels leave this at 0 (default); the MWG step_fn
     overwrites it with the actual chosen index before returning.
+
+    The ``proposal_*`` fields describe the configuration the move proposed,
+    accepted or not.  They are only filled by moves whose descriptor sets
+    ``records_proposal``, and only kept by ``build_mwg`` when it is given a
+    ``ProposalRecorder`` (see :mod:`jaxrens.sampling.rejected`); otherwise
+    they are ``None``.  ``proposal_valid`` is False when the proposal broke
+    a move-specific rule (cell geometry, a hop that missed its gallery), so
+    that its energy alone did not decide the rejection.
+    ``proposal_eligible`` is set by the MWG wrapper: the proposal was
+    rejected by the energy contour alone, by less than the recorder's
+    ``max_excess_per_atom``, and comes from a selected move.
     """
 
     accepted: jnp.ndarray  # bool scalar
@@ -47,3 +58,8 @@ class MoveInfo(NamedTuple):
     reject_reason: jnp.ndarray = np.int32(0)
     move_idx: jnp.ndarray = np.int32(0)
     n_grad_evaluations: int = np.int32(0)
+    proposal_positions: jnp.ndarray | None = None
+    proposal_cell: jnp.ndarray | None = None
+    proposal_energy: jnp.ndarray | None = None
+    proposal_valid: jnp.ndarray | None = None
+    proposal_eligible: jnp.ndarray | None = None

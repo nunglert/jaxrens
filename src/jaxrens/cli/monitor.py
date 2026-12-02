@@ -1394,6 +1394,66 @@ class TrajectoryCallback:
             self.energy_logger.close()
 
 
+class RejectedProposalCallback:
+    """Write each run's recorded rejected proposal every ``interval`` iters.
+
+    Reads ``info["rejected_proposal"]`` (set by ``ns_step`` when the
+    ``step_fn`` was built with a ``ProposalRecorder``) and writes it with
+    one :class:`~jaxrens.io.trajectory.RejectedProposalWriter` per run,
+    skipping runs where no proposal was eligible.  Works for single and
+    batched runs alike: the batcher in ``info`` flattens the run axes.
+    """
+
+    def __init__(
+        self, writers: list, move_names: list[str], interval: int = 1
+    ):
+        self.writers = list(writers)
+        self.move_names = list(move_names)
+        self.interval = max(1, int(interval))
+
+    def on_iteration(self, iteration: int, ns_state: Any, info: dict) -> None:
+        rejected = info.get("rejected_proposal")
+        if rejected is None or iteration % self.interval:
+            return
+        flatten = info["_batcher"].flatten
+        found = np.asarray(flatten(rejected["found"]))
+        if not found.any():
+            return
+        positions = np.asarray(flatten(rejected["positions"]))
+        types = np.asarray(flatten(rejected["types"]))
+        cells = np.asarray(flatten(rejected["cell"]))
+        energies = np.asarray(flatten(rejected["energy"]), dtype=np.float64)
+        moves = np.asarray(flatten(rejected["move_idx"]))
+        n_eligible = np.asarray(flatten(rejected["n_eligible"]))
+        emax = np.asarray(flatten(jnp.asarray(info["emax"])), np.float64)
+        if len(found) != len(self.writers):
+            raise RuntimeError(
+                f"RejectedProposalCallback: {len(found)} runs but "
+                f"{len(self.writers)} writers."
+            )
+        for r in np.flatnonzero(found):
+            cell = cells[r]
+            walker = WalkerState(
+                positions=jnp.asarray(positions[r]),
+                types=jnp.asarray(types[r]),
+                energy=jnp.asarray(energies[r]),
+                cell=jnp.asarray(cell) if np.any(cell != 0) else None,
+                n_atoms=int(positions.shape[1]),
+            )
+            self.writers[r].write_proposal(
+                iteration,
+                walker,
+                float(energies[r]),
+                float(emax[r]),
+                self.move_names[int(moves[r])],
+                int(n_eligible[r]),
+            )
+
+    def on_finish(self, ns_state: Any) -> None:
+        for w in self.writers:
+            w.close()
+
+
 class BatchedTrajectoryCallback:
     """Trajectory + energy logging for multi-run NS.
 

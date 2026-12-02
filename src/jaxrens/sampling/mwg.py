@@ -34,13 +34,23 @@ from jaxtyping import Array, Float, Int, Key
 from jaxrens.constraints.base import ConstraintDescriptor, make_move_gate
 from jaxrens.sampling.base import MoveInfo
 from jaxrens.sampling.move_kernel import MoveKernel
+from jaxrens.sampling.rejected import ProposalRecorder
 from jaxrens.state.mc_state import make_mc_state_class
+
+_NO_PROPOSAL = dict(
+    proposal_positions=None,
+    proposal_cell=None,
+    proposal_energy=None,
+    proposal_valid=None,
+    proposal_eligible=None,
+)
 
 
 def build_mwg(
     backend: Any,
     move_descriptors: list[MoveKernel],
     constraint_descriptors: tuple[ConstraintDescriptor, ...] = (),
+    recorder: ProposalRecorder | None = None,
 ) -> tuple[Callable, Callable, list[Callable]]:
     """Build a Metropolis-within-Gibbs sampler from move descriptors.
 
@@ -59,6 +69,12 @@ def build_mwg(
             only intersecting moves get a constraint gate, and moves with no
             relevant constraint keep the unmodified fast path. Empty by
             default, so existing callers are unaffected.
+        recorder: Keep the proposals the energy contour rejects (see
+            :mod:`jaxrens.sampling.rejected`).  With a recorder every
+            move's ``MoveInfo`` carries its proposal and
+            ``proposal_eligible``, which ``ns_step`` reads; without one
+            (default) the ``proposal_*`` fields are ``None`` and the
+            sampler is unchanged.
 
     Returns:
         (init_fn, step_fn) where:
@@ -104,8 +120,62 @@ def build_mwg(
         for desc in move_descriptors
     ]
 
+    # --- Proposal recording (static per move) ---
+    recorded = (
+        recorder.selected(move_descriptors)
+        if recorder is not None
+        else (False,) * n_moves
+    )
+
+    def _with_proposal(state, info, constraint, desc, selected, gate):
+        """Fill ``proposal_*`` and ``proposal_eligible`` on ``info``.
+
+        Every move must return the same pytree under ``lax.switch``, so a
+        move that does not record gets the current walker as a placeholder
+        proposal that is never eligible.
+        """
+        if recorder is None:
+            return info._replace(**_NO_PROPOSAL)
+        if not desc.records_proposal:
+            return info._replace(
+                proposal_positions=state.positions,
+                proposal_cell=state.cell,
+                proposal_energy=state.energy,
+                proposal_valid=jnp.asarray(False),
+                proposal_eligible=jnp.asarray(False),
+            )
+        if info.proposal_positions is None:
+            raise TypeError(
+                f"Move {desc.name!r} sets records_proposal but its kernel "
+                f"returned no proposal_positions."
+            )
+        valid = jnp.asarray(info.proposal_valid, dtype=bool)
+        # Static: the threshold is per atom, the energies per cell.
+        n_atoms = info.proposal_positions.shape[-2]
+        if gate is not None:
+            # A proposal outside the configuration constraints could never
+            # be accepted, whatever the model says about its energy.
+            ok, _ = gate(
+                info.proposal_positions, state.types, info.proposal_cell
+            )
+            valid = valid & ok
+        eligible = (
+            jnp.asarray(selected)
+            & ~info.accepted
+            & (info.reject_reason == 1)
+            & valid
+            & (
+                info.proposal_energy - constraint
+                < recorder.max_excess_per_atom * n_atoms
+            )
+        )
+        return info._replace(proposal_valid=valid, proposal_eligible=eligible)
+
     # --- Wrap each step_fn ---
     def _wrap(raw_fn, move_idx, gate):
+        desc = move_descriptors[move_idx]
+        selected = recorded[move_idx]
+
         def wrapped(
             state, key: Key[Array, ""], constraint: float | Float[Array, ""]
         ):
@@ -137,6 +207,10 @@ def build_mwg(
                         violated, reason, info.reject_reason
                     ),
                 )
+
+            info = _with_proposal(
+                state, info, constraint, desc, selected, gate
+            )
 
             # Track per-move acceptance (uses the post-gate acceptance)
             new_state = new_state.set(

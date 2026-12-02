@@ -60,6 +60,10 @@ class MoveKernel:
             full aspect set, so a move that forgets to declare its mutations
             is conservatively gated by every constraint (never silently
             skipped) rather than bypassing one.
+        records_proposal: Whether the kernel fills the ``proposal_*``
+            fields of ``MoveInfo`` (the configuration it proposed), so that
+            a ``ProposalRecorder`` can keep it when the energy contour
+            rejects it.  Such a move must not change atom types.
     """
 
     name: str
@@ -81,3 +85,4 @@ class MoveKernel:
     mutates: frozenset[str] = field(
         default_factory=lambda: frozenset({"positions", "cell", "types"})
     )
+    records_proposal: bool = False

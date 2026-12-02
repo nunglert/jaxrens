@@ -481,6 +481,31 @@ def _validate_input_cell(
     )
 
 
+def _check_rejected_proposals(
+    output: OutputConfig, move_descriptors, shard_n_gpu: int = 1
+) -> None:
+    """Validate ``output.rejected_proposals`` against the resolved moves.
+
+    Raises:
+        ValueError: A named move is missing or does not record proposals,
+            no move is selected, or the population is sharded over GPUs.
+    """
+    recorder = output.rejected_proposals
+    if recorder is None:
+        return
+    if shard_n_gpu > 1:
+        raise ValueError(
+            "output.rejected_proposals is not supported with "
+            "run.shard_n_gpu > 1."
+        )
+    if not any(recorder.selected(move_descriptors)):
+        raise ValueError(
+            "output.rejected_proposals: no move records its proposals; "
+            "add a gallery_hop, layer_slide or stacking_shift move with "
+            "subdivisions >= 1, or name one in rejected_proposals.moves."
+        )
+
+
 def _check_per_move(root: RootSpec, move_descriptors) -> None:
     """Check ``adaptation.per_move`` against the moves of the run.
 
@@ -1462,6 +1487,11 @@ def _resolve_single_replica(
         collision_check_interval=int(root.output.collision_check_interval),
         wrap_atoms=bool(root.output.wrap_atoms),
         snapshot_clean=bool(root.output.snapshot_clean),
+        rejected_proposals=(
+            root.output.rejected_proposals.to_recorder()
+            if root.output.rejected_proposals is not None
+            else None
+        ),
     )
 
     # Build termination criteria.  ``IterationTermination`` is only added
@@ -1543,6 +1573,7 @@ def _resolve_single_replica(
         for m, policy in zip(root.moves, adaptation_policies)
     )
     _check_per_move(root, move_descriptors)
+    _check_rejected_proposals(output, move_descriptors, shard_n_gpu)
 
     constraint_descriptors = _resolve_constraints(root, resolved_init)
 
@@ -2031,6 +2062,11 @@ def _resolve_multi_replica(
         collision_check_interval=int(root.output.collision_check_interval),
         wrap_atoms=bool(root.output.wrap_atoms),
         snapshot_clean=bool(root.output.snapshot_clean),
+        rejected_proposals=(
+            root.output.rejected_proposals.to_recorder()
+            if root.output.rejected_proposals is not None
+            else None
+        ),
     )
 
     # Same termination logic as the single-run path: default to PriorMass
@@ -2078,6 +2114,7 @@ def _resolve_multi_replica(
         for m, policy in zip(root.moves, adaptation_policies)
     )
     _check_per_move(root, move_descriptors)
+    _check_rejected_proposals(output, move_descriptors)
 
     constraint_descriptors = _resolve_constraints(root, stacked_init)
 

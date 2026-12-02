@@ -11,6 +11,55 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 logger = logging.getLogger(__name__)
 
 
+class RejectedProposalsSpec(BaseModel):
+    """``output.rejected_proposals``: which rejected proposals to keep.
+
+    A proposal is kept when the energy contour alone rejected it, by less
+    than ``max_excess_per_atom`` per atom, and it comes from one of
+    ``moves``.  Meant for
+    active learning: these are the configurations a model blocks the
+    sampler from, the ones its errors hide behind.  See
+    :mod:`jaxrens.sampling.rejected`.
+
+    ::
+
+        output:
+          rejected_proposals:
+            max_excess_per_atom: 0.025   # eV/atom above E_max, NS potential
+            moves: [stacking_shift_3, layer_slide_Li]   # optional
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_excess_per_atom: float = Field(
+        gt=0,
+        description=(
+            "Largest ``(E_proposal - E_max) / n_atoms`` (backend energy "
+            "units; the full NS potential, enthalpy in NpT) for a rejected "
+            "proposal to be kept.  Proposals far above the contour are "
+            "rejected for good reasons (overlaps); this keeps the ones a "
+            "model error of that size could have flipped."
+        ),
+    )
+    moves: list[str] | None = Field(
+        default=None,
+        description=(
+            "Move names to record, as in the acceptance tables.  Default: "
+            "every jump move that records proposals (gallery_hop, "
+            "layer_slide and stacking_shift with ``subdivisions >= 1``), "
+            "not the continuous slides."
+        ),
+    )
+
+    def to_recorder(self):
+        from jaxrens.sampling.rejected import ProposalRecorder
+
+        return ProposalRecorder(
+            max_excess_per_atom=float(self.max_excess_per_atom),
+            moves=tuple(self.moves) if self.moves is not None else None,
+        )
+
+
 class OutputSpec(BaseModel):
     """Mirrors OutputConfig; YAML key is ``output:``."""
 
@@ -248,6 +297,19 @@ class OutputSpec(BaseModel):
             "previous one as each new one lands.  Stops the output "
             "directory growing by one dump per ``snapshot_interval``.  Set "
             "``false`` to retain every snapshot."
+        ),
+    )
+
+    rejected_proposals: RejectedProposalsSpec | None = Field(
+        default=None,
+        description=(
+            "Keep configurations proposed by jump moves and rejected by "
+            "the NS energy contour, by less than ``max_excess_per_atom`` "
+            "per atom: one per "
+            "iteration, written every ``traj_interval`` iterations to "
+            "``<prefix>[.runNN].rejected.extxyz``.  Unset (default) records "
+            "nothing and leaves the sampler unchanged.  Not available with "
+            "``shard_n_gpu > 1``."
         ),
     )
 

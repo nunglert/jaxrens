@@ -331,6 +331,10 @@ def build_gallery_hop_kernel(
             log_likelihood=-new_state.energy,
             n_evaluations=1,
             reject_reason=reason.astype(jnp.int32),
+            proposal_positions=new_positions,
+            proposal_cell=cell,
+            proposal_energy=result.energy,
+            proposal_valid=jnp.asarray(valid, dtype=bool),
         )
         return new_state, info
 
@@ -436,6 +440,10 @@ def build_layer_slide_kernel(
             log_likelihood=-new_state.energy,
             n_evaluations=1,
             reject_reason=reason.astype(jnp.int32),
+            proposal_positions=new_positions,
+            proposal_cell=cell,
+            proposal_energy=result.energy,
+            proposal_valid=jnp.asarray(valid, dtype=bool),
         )
         return new_state, info
 
@@ -540,7 +548,7 @@ def build_stacking_shift_kernel(
             ensemble_params=state.ensemble_params,
         )
         cell_valid = cell_geometry(wrapped, state.types, new_cell)
-        return finalize_cell_move(
+        new_state, info = finalize_cell_move(
             state,
             wrapped,
             new_cell,
@@ -550,6 +558,13 @@ def build_stacking_shift_kernel(
             cell_valid,
             result.energy < likelihood_constraint,
         )
+        info = info._replace(
+            proposal_positions=wrapped,
+            proposal_cell=new_cell,
+            proposal_energy=result.energy,
+            proposal_valid=jnp.asarray(cell_valid, dtype=bool),
+        )
+        return new_state, info
 
     return step
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,12 @@ class OutputConfig:
     # growing one dump per ``snapshot_interval``.  No-op for the h5/none
     # writers.
     snapshot_clean: bool = True
+
+    # Rejected-proposal recording (``jaxrens.sampling.rejected``): a
+    # ``ProposalRecorder`` passed to ``build_mwg``, or ``None`` (default) to
+    # record nothing.  Written every ``traj_interval`` iterations to
+    # ``<prefix>[.runNN].rejected.extxyz``.
+    rejected_proposals: Any = None
 
 
 @dataclass(frozen=True)

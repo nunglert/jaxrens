@@ -227,6 +227,49 @@ def _move_config_to_descriptor(mc: MoveConfig) -> MoveKernel:
     return spec.to_descriptor()
 
 
+def _rejected_proposal_callback(
+    output: OutputConfig,
+    move_descriptors,
+    symbol_map: dict[int, str],
+    *,
+    n_runs: int | None,
+    writer_mode: str,
+    restart_iteration: int,
+):
+    """The ``RejectedProposalCallback`` of ``output.rejected_proposals``.
+
+    ``n_runs`` None is a single run (``<prefix>.rejected.extxyz``);
+    otherwise one ``<prefix>.runNN.rejected.extxyz`` per replica.  Returns
+    None when recording is off.
+    """
+    if output.rejected_proposals is None:
+        return None
+    from jaxrens.cli.monitor import RejectedProposalCallback
+    from jaxrens.io.trajectory import RejectedProposalWriter
+
+    prefix = output.out_file_prefix
+    names = (
+        [f"{prefix}.rejected.extxyz"]
+        if n_runs is None
+        else [f"{prefix}.run{r:02d}.rejected.extxyz" for r in range(n_runs)]
+    )
+    writers = [
+        RejectedProposalWriter(
+            output.working_dir / name,
+            symbol_map,
+            wrap=output.wrap_atoms,
+            mode=writer_mode,
+            restart_iteration=restart_iteration,
+        )
+        for name in names
+    ]
+    return RejectedProposalCallback(
+        writers,
+        [d.name for d in move_descriptors],
+        interval=output.traj_interval,
+    )
+
+
 def setup_mwg(
     move_configs: list[MoveConfig] | MoveConfig,
     backend: Any,
@@ -350,9 +393,17 @@ def run_from_config(
     # stretch, single_atom_sweep, alchemical_morph).
     if move_descriptors is not None:
         init_fn, step_fn, per_move_fns = build_mwg(
-            backend, list(move_descriptors), tuple(constraint_descriptors)
+            backend,
+            list(move_descriptors),
+            tuple(constraint_descriptors),
+            recorder=output_config.rejected_proposals,
         )
     else:
+        if output_config.rejected_proposals is not None:
+            raise ValueError(
+                "output.rejected_proposals needs move descriptors (the "
+                "resolved config path), not legacy MoveConfig moves."
+            )
         init_fn, step_fn, per_move_fns = setup_mwg(move_config, backend)
 
     working_dir = output_config.working_dir
@@ -436,6 +487,16 @@ def run_from_config(
             snapshot_interval=output_config.snapshot_interval,
         )
     )
+    rejected_cb = _rejected_proposal_callback(
+        output_config,
+        move_descriptors,
+        symbol_map,
+        n_runs=None,
+        writer_mode=writer_mode,
+        restart_iteration=restart_iteration,
+    )
+    if rejected_cb is not None:
+        callbacks.append(rejected_cb)
 
     # Wire the adaptation logger unconditionally when move descriptors
     # exist.  The callback's ``on_start`` writes a mandatory iter-0
@@ -755,6 +816,7 @@ def run_multi_gpu_from_config(resolved, *, writer_mode: str = "w") -> dict:
         backend,
         list(resolved.move_descriptors),
         resolved.constraint_descriptors,
+        recorder=resolved.output.rejected_proposals,
     )
 
     working_dir = resolved.output.working_dir
@@ -997,6 +1059,16 @@ def run_multi_gpu_from_config(resolved, *, writer_mode: str = "w") -> dict:
             snapshot_interval=resolved.output.snapshot_interval,
         )
     )
+    rejected_cb = _rejected_proposal_callback(
+        resolved.output,
+        resolved.move_descriptors,
+        symbol_map,
+        n_runs=n_total,
+        writer_mode=writer_mode,
+        restart_iteration=restart_iteration,
+    )
+    if rejected_cb is not None:
+        callbacks.append(rejected_cb)
 
     # Register unconditionally — the iter-0 baseline row makes the
     # adaptation file useful even when full_auto is off (single-row

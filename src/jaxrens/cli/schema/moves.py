@@ -190,6 +190,14 @@ class BaseMoveSpec(BaseModel):
         """
         return frozenset({"positions"})
 
+    def _records_proposal(self) -> bool:
+        """Whether the kernel reports its proposal (``MoveInfo.proposal_*``).
+
+        Needed for ``output.rejected_proposals``; see
+        :mod:`jaxrens.sampling.rejected`.
+        """
+        return False
+
     def _adaptive(self) -> bool:
         """Whether the step-size adaptation tunes this move's ``step_size``.
 
@@ -233,6 +241,7 @@ class BaseMoveSpec(BaseModel):
             extra_state_fields=self._extra_state_fields(),
             reject_reasons=self._reject_reasons(),
             mutates=self._mutates(),
+            records_proposal=self._records_proposal(),
         )
 
 
@@ -1213,6 +1222,9 @@ class GalleryHopMoveSpec(LayeredMoveSpec):
     def _adaptive(self) -> bool:
         return False
 
+    def _records_proposal(self) -> bool:
+        return True
+
 
 class LayerSlideMoveSpec(LayeredMoveSpec):
     """Rigid in-plane translation of one sheet, or of one gallery's atoms.
@@ -1321,6 +1333,9 @@ class LayerSlideMoveSpec(LayeredMoveSpec):
     def _adaptive(self) -> bool:
         return self.subdivisions == 0
 
+    def _records_proposal(self) -> bool:
+        return True
+
 
 class StackingShiftMoveSpec(LayeredMoveSpec):
     """Change the stacking registry across one gallery by tilting c.
@@ -1413,6 +1428,9 @@ class StackingShiftMoveSpec(LayeredMoveSpec):
 
     def _adaptive(self) -> bool:
         return self.subdivisions == 0
+
+    def _records_proposal(self) -> bool:
+        return True
 
 
 class GalleryStrainMoveSpec(LayeredMoveSpec):

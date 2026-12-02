@@ -274,6 +274,69 @@ class H5TrajectoryWriter:
         self._file.close()
 
 
+class RejectedProposalWriter:
+    """Write recorded rejected proposals in extended XYZ, one per frame.
+
+    Each frame's ``info`` holds ``iter``, ``ns_energy`` (the proposal's NS
+    potential), ``emax`` (the contour that rejected it), ``excess``
+    (``ns_energy - emax``, per cell) and ``excess_per_atom``, ``move`` (the
+    move's name) and ``n_eligible``
+    (eligible proposals that iteration; the frame is one of them, drawn
+    uniformly).  Always extxyz, whatever ``output.format`` is: the files are
+    small and meant to be read with ASE.  See
+    :mod:`jaxrens.sampling.rejected`.
+    """
+
+    def __init__(
+        self,
+        path: Path | str,
+        symbol_map: dict[int, str],
+        wrap: bool = True,
+        mode: str = "w",
+        restart_iteration: int = 0,
+    ):
+        self.path = Path(path)
+        self.symbol_map = symbol_map
+        self.wrap = wrap
+        self._mode = mode
+        self._first_write = True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "a" and restart_iteration > 0:
+            from jaxrens.io.restart_truncate import truncate_extxyz
+
+            truncate_extxyz(self.path, restart_iteration)
+
+    def write_proposal(
+        self,
+        iteration: int,
+        walker: Any,
+        energy: float,
+        emax: float,
+        move: str,
+        n_eligible: int,
+    ) -> None:
+        from ase.io import write as ase_write
+
+        from jaxrens.io.formats import walker_to_ase_atoms
+
+        atoms = walker_to_ase_atoms(walker, self.symbol_map)
+        atoms.info["iter"] = iteration
+        atoms.info["ns_energy"] = energy
+        atoms.info["emax"] = emax
+        atoms.info["excess"] = energy - emax
+        atoms.info["excess_per_atom"] = (energy - emax) / len(atoms)
+        atoms.info["move"] = move
+        atoms.info["n_eligible"] = n_eligible
+        if self.wrap and any(atoms.get_pbc()):
+            atoms.wrap()
+        append = (self._mode == "a") or not self._first_write
+        ase_write(str(self.path), atoms, append=append)
+        self._first_write = False
+
+    def close(self) -> None:
+        pass
+
+
 class NullTrajectoryWriter:
     """No-op writer for benchmarking or when output is disabled."""
 
