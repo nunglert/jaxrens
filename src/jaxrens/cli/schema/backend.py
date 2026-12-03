@@ -807,6 +807,51 @@ class JaxMDBackendSpec(BaseBackendSpec):
         )
 
 
+class SparseGPRBackendSpec(BaseBackendSpec):
+    """Sparse GPR model trained with ``jax_sgpr`` (optionally a delta model
+    on top of a base potential such as MACE).
+
+    The model file stores its descriptor, kernel, weights, prior and -- for a
+    delta model -- how to rebuild the base backend, so ``checkpoint_path`` is
+    all that is needed.  Supercell expansions for the descriptor and the base
+    model are fixed at training time and stored in the model.
+
+    ::
+
+        backend:
+          type: sgpr
+          checkpoint_path: runs/si_delta/model.npz
+          periodic: true
+    """
+
+    type: Literal["sgpr"] = Field(
+        default="sgpr", description="Discriminator selecting this backend."
+    )
+    checkpoint_path: str = Field(
+        description="Path to the ``model.npz`` written by ``jax_sgpr``.",
+    )
+    base_model_path: Optional[str] = Field(
+        default=None,
+        description=(
+            "Override the location of a delta model's base model (e.g. a MACE "
+            "bundle that moved since training).  ``None`` uses the path "
+            "stored in the model file."
+        ),
+    )
+
+    def _backend_config_extras(self) -> dict:
+        return {"checkpoint_path": self.checkpoint_path, "cutoff": None}
+
+    def build_backend(self) -> EnergyBackend:
+        from jaxrens.backends.loader import load_backend
+
+        return load_backend(
+            "sgpr",
+            model_file=self.checkpoint_path,
+            base_model_path=self.base_model_path,
+        )
+
+
 # ---------------------------------------------------------------------------
 # Discriminated union
 # ---------------------------------------------------------------------------
@@ -822,6 +867,7 @@ BackendSpec = Annotated[
         MACEBackendSpec,
         NequixBackendSpec,
         JaxMDBackendSpec,
+        SparseGPRBackendSpec,
     ],
     Field(discriminator="type"),
 ]

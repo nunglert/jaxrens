@@ -20,7 +20,7 @@ def load_backend(
 
     Args:
         backend_type: One of "harmonic", "double_well", "gaussian_mixture",
-            "lj", "neuralil", "mace", "jaxmd".
+            "lj", "neuralil", "mace", "jaxmd", "sgpr".
         **kwargs: Backend-specific keyword arguments.
 
     Returns:
@@ -58,8 +58,18 @@ def load_backend(
             from jaxrens.backends.jaxmd import create_jaxmd
 
             return create_jaxmd(**kwargs)
+        case "sgpr":
+            try:
+                from jax_sgpr.jaxrens_backend import create_sgpr
+            except ImportError as exc:
+                raise ImportError(
+                    "The sgpr backend needs the jax_sgpr package "
+                    "(agox/experiments/jax_sgpr): pip install -e <path>"
+                ) from exc
+
+            return create_sgpr(**kwargs)
         case _:
             raise ValueError(
                 f"Unknown backend: {backend_type!r}. "
-                f"Available: harmonic, double_well, gaussian_mixture, lj, neuralil, mace, jaxmd"
+                f"Available: harmonic, double_well, gaussian_mixture, lj, neuralil, mace, jaxmd, sgpr"
             )
