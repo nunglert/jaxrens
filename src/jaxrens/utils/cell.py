@@ -77,6 +77,43 @@ def wrap_positions(positions: jnp.ndarray, cell: jnp.ndarray) -> jnp.ndarray:
     return jnp.where(periodic, wrapped, positions)
 
 
+def wrap_by_lattice_translations(
+    positions: jnp.ndarray, cell: jnp.ndarray
+) -> jnp.ndarray:
+    """Bring atoms into the home cell by whole lattice translations.
+
+    Unlike :func:`wrap_positions`, which rebuilds every position from its
+    fractional coordinates, this subtracts an integer combination of the
+    cell vectors from each atom.  Atoms already in the home cell keep their
+    coordinates bit for bit, and the others change only by one rounding of
+    the subtraction.  This is the version for the walker state: the
+    configuration and its energy are unchanged, and the coordinates stay
+    small.
+
+    Unwrapped coordinates drift to thousands of Angstrom over a long NS run
+    (sheet slides and grid jumps add up).  In float32 every cell move then
+    rounds them at the resolution of that magnitude, about 2e-4 A at
+    2500 A, independently for each atom; in layered hosts this shows up as
+    out-of-plane noise of rigid sheets.
+
+    Args:
+        positions: (N, 3) Cartesian positions.
+        cell: (3, 3) cell matrix, rows are lattice vectors.
+
+    Returns:
+        (N, 3) positions in the home cell, or ``positions`` unchanged when
+        ``cell`` is degenerate (|det| ~ 0, non-periodic systems).
+    """
+    hp = jax.lax.Precision.HIGHEST
+    periodic = jnp.abs(jnp.linalg.det(cell)) > 1e-12
+    safe_cell = jnp.where(periodic, cell, jnp.eye(3, dtype=cell.dtype))
+    frac = jnp.einsum(
+        "ij,jk->ik", positions, jnp.linalg.inv(safe_cell), precision=hp
+    )
+    shift = jnp.where(periodic, jnp.floor(frac), 0.0)
+    return positions - jnp.einsum("ij,jk->ik", shift, safe_cell, precision=hp)
+
+
 def min_aspect_ratio(cell: jnp.ndarray, volume: jnp.ndarray) -> jnp.ndarray:
     """Minimum aspect ratio across 3 cell vector pairs.
 

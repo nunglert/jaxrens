@@ -56,9 +56,19 @@ from jaxrens.sampling.termination import (
 )
 from jaxrens.state.ns import NSState
 from jaxrens.state.walker import WalkerState
-from jaxrens.utils.cell import get_volume
+from jaxrens.utils.cell import get_volume, wrap_by_lattice_translations
 
 logger = logging.getLogger(__name__)
+
+
+def _wrap_walked(walker):
+    """Bring a walked walker back into its cell.
+
+    See :func:`jaxrens.utils.cell.wrap_by_lattice_translations`.
+    """
+    return walker.set(
+        positions=wrap_by_lattice_translations(walker.positions, walker.cell)
+    )
 
 
 def _choose_starting_bucket(
@@ -654,6 +664,9 @@ def ns_step(
         ) = jax.lax.scan(
             scan_body, (walker, reservoir), (chain_keys, move_keys)
         )
+        # Keep the coordinates small: unwrapped ones drift far from the
+        # cell, where float32 rounding of the cell moves becomes visible.
+        final = _wrap_walked(final)
         # Sum over the scan axis (n_mcmc_steps)
         return (
             final,
@@ -1026,7 +1039,7 @@ def ns_step_sharded(
             n_grad_evals_arr,
         ) = jax.lax.scan(scan_body, walker, (chain_keys, move_keys))
         return (
-            final,
+            _wrap_walked(final),
             jnp.sum(accepted_arr),
             jnp.sum(n_acc_arr, axis=0),
             jnp.sum(n_prop_arr, axis=0),

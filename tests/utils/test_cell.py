@@ -26,6 +26,7 @@ from jaxrens.utils.cell import (
     min_aspect_ratio,
     nonperiodic_safe_cell,
     worst_tilt_aspect,
+    wrap_by_lattice_translations,
     wrap_positions,
 )
 
@@ -100,6 +101,82 @@ class TestWrapPositions:
             np.asarray(wrap_positions(shifted, cell)),
             atol=2e-4,
         )
+
+
+class TestWrapByLatticeTranslations:
+    """Check that the state wrap moves atoms only by whole lattice vectors,
+    leaves in-cell atoms bit for bit, and ignores non-periodic cells."""
+
+    def test_in_cell_positions_bit_for_bit(self):
+        cell = _triclinic_cell()
+        rng = np.random.default_rng(3)
+        frac = rng.uniform(0.05, 0.95, (10, 3)).astype(np.float32)
+        pos = jnp.asarray(frac) @ cell
+        out = wrap_by_lattice_translations(pos, cell)
+        np.testing.assert_array_equal(np.asarray(out), np.asarray(pos))
+
+    def test_moves_by_integer_lattice_vectors_into_home_cell(self):
+        cell = _triclinic_cell()
+        rng = np.random.default_rng(4)
+        frac = rng.uniform(-300.0, 300.0, (12, 3)).astype(np.float32)
+        pos = jnp.asarray(frac) @ cell
+        out = wrap_by_lattice_translations(pos, cell)
+        inv = np.linalg.inv(np.asarray(cell, dtype=np.float64))
+        out_frac = np.asarray(out, dtype=np.float64) @ inv
+        assert np.all(out_frac > -1e-3) and np.all(out_frac < 1.0 + 1e-3)
+        diff = np.asarray(pos, np.float64) - np.asarray(out, np.float64)
+        moved = diff @ inv
+        np.testing.assert_allclose(moved, np.round(moved), atol=1e-2)
+
+    def test_zero_cell_is_noop(self):
+        cell = jnp.zeros((3, 3), dtype=jnp.float32)
+        pos = jnp.array(
+            [[-7.0, 3.0, 9.0], [12.0, -1.0, 0.5]], dtype=jnp.float32
+        )
+        out = wrap_by_lattice_translations(pos, cell)
+        np.testing.assert_array_equal(np.asarray(out), np.asarray(pos))
+
+    def test_keeps_flat_sheet_flat_under_float32_cell_moves(self):
+        """A flat sheet translated thousands of Angstrom away picks up
+        out-of-plane noise from float32 cell transforms; wrapped back into
+        the cell it stays flat to the float32 resolution of small numbers."""
+        cell = jnp.array(
+            [[7.4, 0.0, 0.0], [-3.7, 6.4, 0.0], [-1.0, 0.8, 15.5]],
+            dtype=jnp.float32,
+        )
+        rng = np.random.default_rng(5)
+        frac = np.column_stack(
+            [rng.uniform(0, 1, 18), rng.uniform(0, 1, 18), np.full(18, 0.3)]
+        ).astype(np.float32)
+        sheet = jnp.asarray(frac) @ cell
+        far = sheet + 300.0 * (cell[0] + cell[1])
+
+        def out_of_plane_rms(pos, wrap):
+            c = cell
+            r = np.random.default_rng(6)
+            for _ in range(300):
+                if wrap:
+                    pos = wrap_by_lattice_translations(pos, c)
+                # Random small general deformation (tilts the sheet plane),
+                # positions carried along by the float32 cell transform.
+                t = np.eye(3, dtype=np.float32) + r.normal(
+                    0, 0.01, (3, 3)
+                ).astype(np.float32)
+                new_c = c @ jnp.asarray(t)
+                tr = jnp.linalg.inv(c) @ new_c
+                pos = jnp.einsum(
+                    "ij,jk->ik", pos, tr, precision=jax.lax.Precision.HIGHEST
+                )
+                c = new_c
+            c64 = np.asarray(c, np.float64)
+            n = np.cross(c64[0], c64[1])
+            h = np.asarray(pos, np.float64) @ (n / np.linalg.norm(n))
+            return np.std(h)
+
+        rms_far = out_of_plane_rms(far, wrap=False)
+        rms_wrapped = out_of_plane_rms(far, wrap=True)
+        assert rms_wrapped < 2e-5
+        assert rms_far > 10 * rms_wrapped
 
 
 class TestNonPeriodic:
