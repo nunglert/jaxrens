@@ -167,14 +167,22 @@ def registry_observables(
         ``stacking_shift``: ``|dt|`` of each gallery (Angstrom), 0 for AA
         and one C-C bond (1.42 for graphite) for AB/AC;
         ``stacking``: nearest high-symmetry registry of each gallery,
-        ``AA`` (0) or ``AB`` (1, either AB or AC).
-        Both ``(n_galleries,)``, in :func:`gallery_order`.
+        ``AA`` (0) or ``AB`` (1, either AB or AC);
+        both ``(n_galleries,)``.
+        ``stacking_vector``: ``dt`` itself, its shortest lattice image as a
+        Cartesian in-plane vector, ``(n_galleries, 3)``.  ``|dt|`` alone
+        does not tell the registries apart: a half lattice vector (the
+        saddle point, 1.23 A in graphite) and a shift of the same length
+        towards AB are different registries.  Where two images are equally
+        short (AB/AC, half lattice vectors) either may be returned.
+        All in :func:`gallery_order`.
     """
     positions = np.asarray(positions, dtype=float)
     cell = np.asarray(cell, dtype=float)
     g1, g2, e = _host_reciprocal(cell, geo.normal, in_plane_repeats)
     gs = np.stack([g1, g2])
     shift = np.empty(geo.n_sheets)
+    vector = np.empty((geo.n_sheets, 3))
     label = np.empty(geo.n_sheets, dtype=int)
     for g in range(geo.n_sheets):
         up = (g + 1) % geo.n_sheets
@@ -186,10 +194,15 @@ def registry_observables(
             _min_image(frac - ref, e)
             for ref in (np.zeros(2), np.full(2, 1 / 3), np.full(2, -1 / 3))
         ]
+        vector[g] = _shortest_image(frac, e)
         shift[g] = dist[0]
         label[g] = AA if np.argmin(dist) == 0 else AB
     order = gallery_order(geo, intercalant)
-    return {"stacking_shift": shift[order], "stacking": label[order]}
+    return {
+        "stacking_shift": shift[order],
+        "stacking": label[order],
+        "stacking_vector": vector[order],
+    }
 
 
 def li_order_observables(
@@ -315,8 +328,14 @@ def _structure_factor(positions, cell, geo, sheet, height, gs):
     return np.exp(1j * pos @ gs.T).sum(axis=0)
 
 
-def _min_image(frac, e) -> float:
-    """Length of the shortest lattice image of ``frac @ e``."""
+def _shortest_image(frac, e) -> np.ndarray:
+    """Shortest lattice image of ``frac @ e``, as a Cartesian vector."""
     frac = frac - np.round(frac)
     shifts = np.array([(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1)])
-    return float(np.min(np.linalg.norm((frac + shifts) @ e, axis=1)))
+    images = (frac + shifts) @ e
+    return images[np.argmin(np.linalg.norm(images, axis=1))]
+
+
+def _min_image(frac, e) -> float:
+    """Length of the shortest lattice image of ``frac @ e``."""
+    return float(np.linalg.norm(_shortest_image(frac, e)))

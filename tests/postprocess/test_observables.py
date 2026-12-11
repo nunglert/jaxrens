@@ -127,6 +127,28 @@ class TestRegistryObservables:
         # Gallery 0 is AB, gallery 1 (back to sheet 0) is AC: both "AB".
         np.testing.assert_allclose(obs["stacking_shift"], BOND)
         np.testing.assert_array_equal(obs["stacking"], [AB, AB])
+        vec = obs["stacking_vector"]
+        np.testing.assert_allclose(np.linalg.norm(vec, axis=1), BOND)
+        np.testing.assert_allclose(vec[:, 2], 0.0, atol=1e-9)
+
+    def test_vector_tells_half_lattice_vector_from_ab_path(self):
+        """Same |dt|, different registries: half a lattice vector (saddle
+        point) and the same length along AA -> AB."""
+        half = 0.5 * np.linalg.norm(A1)
+        pos, typ, cell = graphite([3.5, 3.5])
+        sp = _registry(_shift_sheet(pos, typ, 1, 0.5 * A1), typ, cell)
+        along = half / BOND * DELTA
+        ab = _registry(_shift_sheet(pos, typ, 1, along), typ, cell)
+        np.testing.assert_allclose(sp["stacking_shift"], half)
+        np.testing.assert_allclose(ab["stacking_shift"], half)
+        # Gallery 0: sheet 1 relative to sheet 0, as shifted.
+        v_sp, v_ab = sp["stacking_vector"][0], ab["stacking_vector"][0]
+        # The half lattice vector is +-A1/2, its two images are equally short.
+        assert abs(abs(v_sp @ A1) / np.linalg.norm(A1) - half) < 1e-9
+        np.testing.assert_allclose(v_ab, along, atol=1e-9)
+        # 30 degrees apart.
+        cos = abs(v_sp @ v_ab) / (half * half)
+        assert cos == pytest.approx(np.cos(np.pi / 6))
 
     @pytest.mark.parametrize("frac, label", [(0.4, AA), (0.6, AB)])
     def test_intermediate_shift(self, frac, label):
@@ -169,6 +191,9 @@ class TestRegistryObservables:
             obs["stacking_shift"], ref["stacking_shift"]
         )
         np.testing.assert_array_equal(obs["stacking"], ref["stacking"])
+        np.testing.assert_allclose(
+            obs["stacking_vector"], ref["stacking_vector"], atol=1e-9
+        )
 
 
 ALPHA = [(0, 0), (1, 1), (2, 2)]
