@@ -15,6 +15,10 @@ from jaxrens.constraints.cell_geometry import (
     build_cell_geometry,
     cell_geometry_descriptor,
 )
+from jaxrens.constraints.empty_gap import (
+    build_max_empty_gap,
+    max_empty_gap_descriptor,
+)
 from jaxrens.constraints.in_plane_strain import (
     build_in_plane_strain,
     in_plane_strain_descriptor,
@@ -35,4 +39,6 @@ __all__ = [
     "cell_geometry_descriptor",
     "build_in_plane_strain",
     "in_plane_strain_descriptor",
+    "build_max_empty_gap",
+    "max_empty_gap_descriptor",
 ]

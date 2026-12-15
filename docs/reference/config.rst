@@ -282,6 +282,8 @@ Omitting the key (the default) means no constraints and zero overhead.
        reference: [7.386, 7.386, 120.0]   # |a|, |b| (Angstrom), gamma (deg)
        lambda_min: 0.94
        lambda_max: 1.06
+     - type: max_empty_gap        # layered cells: thickest empty slab (Angstrom)
+       w_max: 6.0
 
 .. yaml-variants:: jaxrens.cli.schema.constraints.ConstraintSpec
    :prefix: constraints[]

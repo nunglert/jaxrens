@@ -20,6 +20,8 @@ Example YAML::
         reference: [7.386, 7.386, 120.0]
         lambda_min: 0.94
         lambda_max: 1.06
+      - type: max_empty_gap        # layered cells: thickest empty slab
+        w_max: 6.0
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from jaxrens.constraints.base import ConstraintDescriptor
+from jaxrens.constraints.empty_gap import max_empty_gap_descriptor
 from jaxrens.constraints.in_plane_strain import (
     in_plane_strain_descriptor,
     reference_lattice_2d,
@@ -207,7 +210,46 @@ class InPlaneStrainConstraintSpec(BaseConstraintSpec):
         )
 
 
+class MaxEmptyGapConstraintSpec(BaseConstraintSpec):
+    """Cap the thickest empty slab along the sheet normal at ``w_max``.
+
+    For layered cells sampled with a short-range potential: set ``w_max`` to
+    the cutoff of the potential.  A slab with no atom in it thicker than the
+    cutoff has no pair of atoms interacting across it, so the model energy
+    stops depending on its thickness and the chain could open it at no cost.
+    An empty gallery is one slab; Li in a gallery split it, so an occupied
+    gallery may be wider.  See :mod:`jaxrens.constraints.empty_gap`.
+
+    ::
+
+        constraints:
+          - type: max_empty_gap
+            w_max: 6.0
+    """
+
+    type: Literal["max_empty_gap"] = Field(
+        default="max_empty_gap",
+        description="Discriminator selecting this constraint.",
+    )
+    w_max: float = Field(
+        gt=0.0,
+        description=(
+            "Largest allowed thickness (Angstrom) of an empty slab along the "
+            "normal of (a, b), between the closest atoms on its two sides."
+        ),
+    )
+
+    def to_descriptor(
+        self, *, symbol_map: dict[int, str]
+    ) -> ConstraintDescriptor:
+        return max_empty_gap_descriptor(self.w_max)
+
+
 ConstraintSpec = Annotated[
-    Union[MinDistanceConstraintSpec, InPlaneStrainConstraintSpec],
+    Union[
+        MinDistanceConstraintSpec,
+        InPlaneStrainConstraintSpec,
+        MaxEmptyGapConstraintSpec,
+    ],
     Field(discriminator="type"),
 ]
