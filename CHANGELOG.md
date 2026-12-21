@@ -14,8 +14,8 @@ then `git tag -a vX.Y.Z`.
 ### Changed
 - **JAX upper bound removed.** The `<0.11.2` cap on `jax`/`jaxlib` is lifted
   now that upstream has fixed the multi-device `shard_map` scatter segfault
-  that broke multi-GPU MACE runs. Only the affected release, 0.11.2, stays
-  excluded.
+  that broke multi-GPU MACE runs. The `mace` extra still excludes the
+  affected release, 0.11.2.
 
 ## [0.8.0] — 2026-11-09
 

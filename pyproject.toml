@@ -14,8 +14,8 @@ authors = [
     { name = "Nico Unglert" },
 ]
 dependencies = [
-    "jax[cuda12]>=0.9.0,!=0.11.2",
-    "jaxlib>=0.9.0,!=0.11.2",
+    "jax[cuda12]>=0.9.0",
+    "jaxlib>=0.9.0",
     "numpy>=1.26",
     "h5py>=3.10",
     "ase>=3.22",
@@ -27,7 +27,8 @@ dependencies = [
 [project.optional-dependencies]
 neuralil = ["neuralil @ git+https://github.com/nunglert/neuralil-jaxrens.git@jaxrens"]
 mace = [
-    "mace-jax[jax-cuda12,torch-cuda12] @ git+https://github.com/ACEsuit/mace-jax@main"
+    "mace-jax[jax-cuda12,torch-cuda12] @ git+https://github.com/ACEsuit/mace-jax@main",
+    "jax!=0.11.2",
     # "mace-jax[jax-cuda12,torch-cuda12] @ git+https://github.com/nunglert/mace-jax.git@fixes"
 ]
 nequix = ["nequix @ git+https://github.com/atomicarchitects/nequix.git@main"]
