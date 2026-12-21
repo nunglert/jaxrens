@@ -16,6 +16,10 @@ then `git tag -a vX.Y.Z`.
   now that upstream has fixed the multi-device `shard_map` scatter segfault
   that broke multi-GPU MACE runs. The `mace` extra still excludes the
   affected release, 0.11.2.
+- **`mace` extra caps `torch<2.16`.** torch 2.16 removed `torch.jit.script`,
+  which `e3nn==0.4.4` (pinned by mace-jax and mace-torch) uses at import.
+  mace-jax imports torch e3nn for its Wigner 3j tables when building a
+  model, so every MACE backend load failed on a fresh install.
 
 ## [0.8.0] — 2026-11-09
 
