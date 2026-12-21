@@ -9,6 +9,18 @@ The version is derived from git tags by `setuptools-scm` (tag `v0.1.0` →
 version `0.1.0`). To cut a release: add a dated section below, merge to `main`,
 then `git tag -a vX.Y.Z`.
 
+## [Unreleased]
+
+### Changed
+- **JAX upper bound removed.** The `<0.11.2` cap on `jax`/`jaxlib` is lifted
+  now that upstream has fixed the multi-device `shard_map` scatter segfault
+  that broke multi-GPU MACE runs. The `mace` extra still excludes the
+  affected release, 0.11.2.
+- **`mace` extra caps `torch<2.16`.** torch 2.16 removed `torch.jit.script`,
+  which `e3nn==0.4.4` (pinned by mace-jax and mace-torch) uses at import.
+  mace-jax imports torch e3nn for its Wigner 3j tables when building a
+  model, so every MACE backend load failed on a fresh install.
+
 ## [0.8.0] — 2026-11-09
 
 ### Fixed
